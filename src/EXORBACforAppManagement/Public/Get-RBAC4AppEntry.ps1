@@ -116,7 +116,8 @@ One object per matching assignment:
   ScopeGroupName           - The scope group name for Group/GroupDirect scopes, otherwise null.
   ScopeGroupType           - CloudMailEnabledSecurityGroup, DistributionList, M365Group, or HybridMailEnabledSecurityGroup (security group: by IsDirSynced); null when not a
                              group scope or the group could not be read.
-  ScopeGroupResolved       - $true when a Group/GroupDirect scope group was actually read.
+  ScopeGroupResolved       - $true when a Group/GroupDirect scope group and its members were
+                             actually read.
   ScopeMembers             - Sorted, unique in-scope recipients (PrimarySmtpAddress, falling back to
                              Name): group members, the Recipients list, or - for Tag/Filter - a
                              Get-Recipient -RecipientPreviewFilter preview capped at 1000.

@@ -35,4 +35,4 @@ Runtime:
   CollectedErrors: []
   CollectedWarnings:
     - "Could not resolve scope group 'Um365RAo1P-Adatum' via Get-UnifiedGroup, Get-DistributionGroup, or Get-Recipient -Anr; its type and membership will be omitted."
-    - "Role assignment 'AppMailSend-Adatum': scope group 'Um365RAo1P-Adatum' could not be read; exported as reference-only AccessGroupType 'HybridMailEnabledSecurityGroup' with no members - review the config before using it."
+    - "Role assignment 'AppMailSend-Adatum': scope group 'Um365RAo1P-Adatum' or its members could not be read; exported as reference-only AccessGroupType 'HybridMailEnabledSecurityGroup' with no members - review the config before using it."

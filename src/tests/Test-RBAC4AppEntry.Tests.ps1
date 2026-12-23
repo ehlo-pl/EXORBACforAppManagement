@@ -12,9 +12,9 @@ BeforeAll {
     function global:Get-ServicePrincipal { [CmdletBinding()] param([string]$Identity) }
     function global:Get-ManagementRoleAssignment { [CmdletBinding()] param([string]$Role, [string]$Identity) }
     function global:Get-Recipient { [CmdletBinding()] param([string]$Identity) }
-    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType) }
+    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType, $ResultSize) }
     function global:Get-DistributionGroup { [CmdletBinding()] param([string]$Identity) }
-    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity) }
+    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity, $ResultSize) }
     function global:Get-ManagementScope { [CmdletBinding()] param([string]$Identity) }
 
     # The EXO service principal pointer that both SP resolution (Resolve-RBAC4AppServicePrincipal)
@@ -482,5 +482,45 @@ Describe 'Test-RBAC4AppEntry validation and failure paths' {
         $r = Test-RBAC4AppEntry -RegisteredAppName 'Nobody'
         ($r.Errors -join ';') | Should -Match 'No Exchange Online service principal found'
         $r.IsValid | Should -BeFalse
+    }
+}
+
+Describe 'Test-RBAC4AppEntry assignee match' {
+    It "does not accept an assignment held by <Case>" -ForEach @(
+        @{ Case = 'an application whose name contains this one'; Other = 'MailArchiver_SP'; Assignee = 'MailArchiver_SP' }
+        @{ Case = 'a name two applications share'; Other = 'Mail_SP'; Assignee = 'Mail_SP' }
+        @{ Case = 'no identifiable assignee'; Other = 'MailArchiver_SP'; Assignee = '' }
+    ) {
+        $script:directory = @(
+            [pscustomobject]@{ DisplayName = 'Mail_SP'; AppId = 'aaaaaaaa-1111-1111-1111-111111111111'; ObjectId = 'aaaaaaaa-2222-2222-2222-222222222222' }
+            [pscustomobject]@{ DisplayName = $Other; AppId = 'bbbbbbbb-1111-1111-1111-111111111111'; ObjectId = 'bbbbbbbb-2222-2222-2222-222222222222' }
+        )
+        $script:held = [pscustomobject]@{ Name = 'AppMailSend-Mail'; Role = 'Application Mail.Send'; RoleAssigneeType = 'ServicePrincipal'; RoleAssigneeName = $Assignee; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'USRACo1P-Mail_20d5848c-4d61-4b82-a44f-205adc37321f' }
+        Mock -ModuleName EXORBACforAppManagement Get-ConnectionInformation { [pscustomobject]@{ TenantId = 'tenant-1' } }
+        Mock -ModuleName EXORBACforAppManagement Get-ServicePrincipal { $script:directory }
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroup { [pscustomobject]@{ Name = 'g'; DistinguishedName = 'CN=g'; RequireSenderAuthenticationEnabled = $true; AcceptMessagesOnlyFromSendersOrMembers = @('o') } }
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { $script:held }
+
+        $r = Test-RBAC4AppEntry -AppId 'aaaaaaaa-1111-1111-1111-111111111111' -WarningAction SilentlyContinue
+        $r.IsValid | Should -BeFalse
+        $r.RoleAssignmentsMissing | Should -Be @('AppMailSend-Mail')
+        $r.Warnings -join ';' | Should -Match 'not to this application'
+
+        $script:held.RoleAssigneeName = 'aaaaaaaa-2222-2222-2222-222222222222'
+        (Test-RBAC4AppEntry -AppId 'aaaaaaaa-1111-1111-1111-111111111111').IsValid | Should -BeTrue
+    }
+}
+
+Describe 'Test-RBAC4AppEntry disabled assignment' {
+    It 'reports a disabled assignment as not valid' {
+        Mock -ModuleName EXORBACforAppManagement Get-ConnectionInformation { [pscustomobject]@{ TenantId = 'tenant-1' } }
+        Mock -ModuleName EXORBACforAppManagement Get-ServicePrincipal { [pscustomobject]@{ DisplayName = 'Mail_SP'; AppId = 'aaaaaaaa-1111-1111-1111-111111111111'; ObjectId = 'aaaaaaaa-2222-2222-2222-222222222222' } }
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroup { [pscustomobject]@{ Name = 'g'; RequireSenderAuthenticationEnabled = $true; AcceptMessagesOnlyFromSendersOrMembers = @('o') } }
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { [pscustomobject]@{ Name = 'AppMailSend-Mail'; Role = 'Application Mail.Send'; RoleAssigneeType = 'ServicePrincipal'; RoleAssigneeName = 'aaaaaaaa-2222-2222-2222-222222222222'; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'USRACo1P-Mail_20d5848c-4d61-4b82-a44f-205adc37321f'; Enabled = $false } }
+
+        $r = Test-RBAC4AppEntry -AppId 'aaaaaaaa-1111-1111-1111-111111111111'
+        $r.IsValid | Should -BeFalse
+        $r.RoleAssignmentsDisabled | Should -Be @('AppMailSend-Mail')
+        $r.Missing -join ';' | Should -Match 'is disabled'
     }
 }

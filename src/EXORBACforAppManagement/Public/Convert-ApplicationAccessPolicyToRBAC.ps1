@@ -148,6 +148,7 @@ function Convert-ApplicationAccessPolicyToRBAC {
         if (-not $OutputPath) { $OutputPath = (Get-Location).Path }
         $OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
         $legacyRoleMap = Get-LegacyScopeRoleMap
+        $requestedRoles = if ($PSBoundParameters.ContainsKey('Role')) { @(Resolve-RBAC4AppRoleList -Role $Role | Select-Object -Unique) } else { @() }
         # Cache resource service principals (e.g. Microsoft Graph) by ResourceId so the
         # AppRoleId -> permission value lookup only fetches each resource SP once.
         $resourceSpCache = @{}
@@ -237,10 +238,10 @@ function Convert-ApplicationAccessPolicyToRBAC {
                 # --- Determine roles: explicit -Role override, else derive from grants
                 $rolesNormalized = @()
                 if ($PSBoundParameters.ContainsKey('Role')) {
-                    $rolesNormalized = @($Role | ForEach-Object { ConvertTo-RBAC4AppRoleName -Role $_ } | Select-Object -Unique)
+                    $rolesNormalized = @($requestedRoles)
                 }
                 else {
-                    $grants = @(Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $sp.Id -ErrorAction Stop)
+                    $grants = @(Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $sp.Id -All -ErrorAction Stop)
                     foreach ($grant in $grants) {
                         $permValue = Resolve-AppRolePermissionValue -Grant $grant -Cache $resourceSpCache
                         if (-not $permValue) {

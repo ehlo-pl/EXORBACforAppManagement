@@ -195,6 +195,36 @@ Describe 'Test-RBAC4AppRecipientFilterEqual' {
         }
     }
 
+    It 'treats as equal: <A> | <B>' -ForEach @(
+        @{ A = "A -eq '1' -or B -eq '2' -or C -eq '3'"; B = "(((A -eq '1') -or (B -eq '2')) -or (C -eq '3'))" }
+        @{ A = "(A -eq '1') -and ((B -eq '2') -and (C -eq '3'))"; B = "A -eq '1' -and B -eq '2' -and C -eq '3'" }
+        @{ A = "-not(A -eq '1')"; B = "(-not ((A  -eq  '1')))" }
+        @{ A = 'A -eq "O''Brien"'; B = "a -EQ 'o''brien'" }
+        @{ A = "((A -eq '1') -or (B -eq '2')) -and (C -eq '3')"; B = "((A -eq '1' -or B -eq '2') -and C -eq '3')" }
+        @{ A = '(A -eq 1'; B = '( a  -eq 1' }
+        @{ A = ''; B = $null }
+    ) {
+        InModuleScope EXORBACforAppManagement -Parameters @{ A = $A; B = $B } {
+            Test-RBAC4AppRecipientFilterEqual -Reference $A -Difference $B | Should -BeTrue
+        }
+    }
+
+    It 'treats as different: <A> | <B>' -ForEach @(
+        @{ A = "((A -eq '1') -or (B -eq '2')) -and (C -eq '3')"; B = "(A -eq '1') -or ((B -eq '2') -and (C -eq '3'))" }
+        @{ A = "A -eq '1' -or B -eq '2' -and C -eq '3'"; B = "(A -eq '1' -or B -eq '2') -and C -eq '3'" }
+        @{ A = "Department -eq 'Sales (EU)'"; B = "Department -eq 'SalesEU'" }
+        @{ A = "Department -eq 'a b'"; B = "Department -eq 'ab'" }
+        @{ A = "Department -eq 'x -or y'"; B = "Department -eq 'x' -or y" }
+        @{ A = "-not (A -eq '1' -and B -eq '2')"; B = "-not (A -eq '1') -and B -eq '2'" }
+        @{ A = "A -eq '1' -and B -eq '2'"; B = "A -eq '1' -or B -eq '2'" }
+        @{ A = "A -eq '1')"; B = "A -eq '1'" }
+        @{ A = "(A -eq '1'"; B = "A -eq '1'" }
+    ) {
+        InModuleScope EXORBACforAppManagement -Parameters @{ A = $A; B = $B } {
+            Test-RBAC4AppRecipientFilterEqual -Reference $A -Difference $B | Should -BeFalse
+        }
+    }
+
     It 'detects a different filter' {
         InModuleScope EXORBACforAppManagement {
             Test-RBAC4AppRecipientFilterEqual -Reference "CustomAttribute1 -eq 'a'" -Difference "CustomAttribute1 -eq 'b'" | Should -BeFalse

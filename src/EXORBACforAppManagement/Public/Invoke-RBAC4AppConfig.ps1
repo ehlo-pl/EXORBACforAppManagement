@@ -43,12 +43,18 @@ Path to the YAML or JSON file produced by New-RBAC4AppConfig.
 Config file format to read: Auto (default, detected from the -Path extension), Yaml, or Json.
 Use Yaml/Json to force a format when the file's extension doesn't match its content.
 
+.PARAMETER SummaryPath
+Folder to also save the summary to, as <assignment name>_<timestamp>_<8 hex>.clixml (created when
+missing). By default no file is written: the summary holds tenant and mailbox details. A failed
+export is a warning in the summary.
+
 .PARAMETER FailOnError
 When set, a summary whose Errors is non-empty is still emitted, and one error record is also written
 to the error stream (error id 'RBAC4AppOperationFailed', with the summary as its TargetObject).
 Combine with -ErrorAction Stop (or $ErrorActionPreference = 'Stop') to make CI/CD scripts fail on
 any per-item error. Without it, per-item errors are reported only in the summary's Errors property
-(check `$result.Errors.Count -eq 0` in automation).
+(check `$result.Errors.Count -eq 0` in automation). For a file holding an array of configs, every
+entry is processed first, then one error record is written per failed entry.
 
 .EXAMPLE
 Invoke-RBAC4AppConfig -Path .\rbac4app-ContosoMailApp-202609200830.yml -WhatIf
@@ -74,6 +80,10 @@ function Invoke-RBAC4AppConfig {
         [Parameter()]
         [ValidateSet('Auto', 'Yaml', 'Json')]
         [string] $Format = 'Auto',
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string] $SummaryPath,
 
         [Parameter()]
         [switch] $FailOnError
@@ -111,6 +121,7 @@ function Invoke-RBAC4AppConfig {
 
         if ($config -is [array]) {
             $originalConfirmPreference = $ConfirmPreference
+            $failedResults = [System.Collections.Generic.List[object]]::new()
             if ($PSBoundParameters.ContainsKey('Confirm') -and -not $Confirm) {
                 $ConfirmPreference = 'None'
             }
@@ -121,6 +132,7 @@ function Invoke-RBAC4AppConfig {
                         $entryJson = ConvertTo-Json -InputObject $configEntry -Depth 6
                         [System.IO.File]::WriteAllText($entryPath, $entryJson, [System.Text.Encoding]::UTF8)
                         $invokeParameters = @{ Path = $entryPath; Format = 'Json' }
+                        if ($SummaryPath) { $invokeParameters.SummaryPath = $SummaryPath }
                         if ($WhatIfPreference) { $invokeParameters.WhatIf = $true }
                         if ($PSBoundParameters.ContainsKey('Confirm') -and $Confirm) { $invokeParameters.Confirm = $true }
                         foreach ($entryResult in @(Invoke-RBAC4AppConfig @invokeParameters)) {
@@ -128,6 +140,7 @@ function Invoke-RBAC4AppConfig {
                                 $entryResult.IdentityInput = $Path
                             }
                             $entryResult
+                            if ($entryResult -and @($entryResult.Errors | Where-Object { $_ }).Count -gt 0) { $failedResults.Add($entryResult) }
                         }
                     }
                     finally {
@@ -137,6 +150,11 @@ function Invoke-RBAC4AppConfig {
             }
             finally {
                 $ConfirmPreference = $originalConfirmPreference
+            }
+            # Raised after the loop: with -ErrorAction Stop the first record ends the call, and the
+            # entries are independent, so one failure must not leave the others unprocessed.
+            if ($FailOnError) {
+                foreach ($failed in $failedResults) { Write-RBAC4AppOperationError -Summary $failed -Cmdlet $PSCmdlet }
             }
             return
         }
@@ -218,7 +236,11 @@ function Invoke-RBAC4AppConfig {
             return
         }
         $isDirectGroup = $AssignmentScope -eq 'RecipientGroupScope'
-        $rolesNormalized = @(foreach ($r in $roles) { ConvertTo-RBAC4AppRoleName -Role $r })
+        try { $rolesNormalized = @(Resolve-RBAC4AppRoleList -Role $roles) }
+        catch {
+            Write-Error "Config '$Path' has an invalid Rbac.Roles: $($_.Exception.Message)"
+            return
+        }
 
         # --- Descriptive metadata: re-checked because the file may have been edited by hand
         $appMetadata = $config.Metadata
@@ -278,6 +300,7 @@ function Invoke-RBAC4AppConfig {
             OwnerAdded          = $null
             MembersRequested    = if ($isGroupKind) { @($Members) } else { @() }
             MembersAdded        = @()
+            MembersAlreadyPresent = @()
             MembersFinal        = @()
             FilteredMembers     = @()
             ChangeReference     = $ChangeReference
@@ -302,31 +325,77 @@ function Invoke-RBAC4AppConfig {
             $scopeRoleItems = if ($separateScopePerRole) { @($rolesNormalized | Select-Object -Unique) } else { @('SharedScope') }
             $scopeContexts = @()
 
-            # --- Register EXO service principal
-            $exoSpDisplay = '{0}_SP' -f $spDisplayName
-            $null = Register-EXOServicePrincipal -AppId $spAppId -ObjectId $spId -DisplayName $exoSpDisplay
-
+            # --- Derive every scope group and management scope name first, so a name that already
+            # belongs to another application stops the run before anything is changed.
+            $application = [pscustomobject]@{ AppId = $spAppId; Id = $spId; DisplayName = $spDisplayName }
+            $generatedGroups = @()
+            $generatedScopes = @()
             foreach ($scopeRole in $scopeRoleItems) {
                 $roleSuffix = if ($separateScopePerRole) { [string]$shortRoleMap[$scopeRole] } else { '' }
-                $ugResult = $null
+                $nameSuffix = if ($roleSuffix) { "-$roleSuffix" } else { '' }
                 $umGroupName = $null
+                $groupIsGenerated = $false
 
                 if ($isGroupKind) {
-                    # --- Derive a scope group name, retaining the role suffix within the length limit.
-                    $groupSuffix = if ($roleSuffix) { "-$roleSuffix" } else { '' }
                     if ($AccessGroupName) {
                         # An explicit name is used as-is unless a role suffix forces a re-cut.
-                        $umGroupName = if ($groupSuffix) {
-                            (Format-RBAC4AppSafeName -Value $AccessGroupName -MaxLength ($script:RBAC4AppNameMaxLength.Group - $groupSuffix.Length)) + $groupSuffix
+                        $umGroupName = if ($nameSuffix) {
+                            (Format-RBAC4AppSafeName -Value $AccessGroupName -MaxLength ($script:RBAC4AppNameMaxLength.Group - $nameSuffix.Length)) + $nameSuffix
                         }
-                        else { $AccessGroupName }
+                        else {
+                            $identity = Resolve-RBAC4AppScopeGroupIdentity -AccessGroupType $AccessGroupType -Name $AccessGroupName
+                            $identity.Name
+                        }
+                        # New-RBAC4AppConfig writes the name it generated as AccessGroupName (dropping a
+                        # custom prefix), so recognise it by the application part of the name.
+                        if ($AccessGroupType -ne 'HybridMailEnabledSecurityGroup') {
+                            $safeAppName = Format-RBAC4AppSafeName -Value (Get-RBAC4AppSafeDisplayName -DisplayName $spDisplayName -AppId $spAppId) -MaxLength $script:RBAC4AppNameMaxLength.Group
+                            $groupIsGenerated = ($umGroupName -ne $AccessGroupName) -or ($AccessGroupName -like "*-$safeAppName") -or
+                                ($AccessGroupName -eq (Get-RBAC4AppScopeGroupName -Prefix $GroupPrefix -DisplayName $spDisplayName -AppId $spAppId))
+                        }
                     }
                     elseif ($AccessGroupType -eq 'HybridMailEnabledSecurityGroup') {
                         throw "-AccessGroupName is required when AccessGroupType is HybridMailEnabledSecurityGroup. Re-generate the config with -AccessGroupName set."
                     }
                     else {
-                        $umGroupName = Get-RBAC4AppScopeGroupName -Prefix $GroupPrefix -DisplayName $spDisplayName -Suffix $groupSuffix -AppId $spAppId
+                        $umGroupName = Get-RBAC4AppScopeGroupName -Prefix $GroupPrefix -DisplayName $spDisplayName -Suffix $nameSuffix -AppId $spAppId
+                        $groupIsGenerated = $true
                     }
+                }
+
+                $scopeName = Get-RBAC4AppManagementScopeName -DisplayName $spDisplayName -Prefix $ManagementScopePrefix -Name $ManagementScopeName -Suffix $nameSuffix -AppId $spAppId
+                if ($groupIsGenerated) { $generatedGroups += $umGroupName }
+                if (-not $ManagementScopeName -and ($groupIsGenerated -or -not $isDirectGroup)) { $generatedScopes += $scopeName }
+                $scopeContexts += [pscustomobject]@{
+                    Role      = $scopeRole
+                    GroupName = $umGroupName
+                    ScopeName = $scopeName
+                }
+            }
+            $assignmentNames = @(foreach ($r in $rolesNormalized) { Get-RBAC4AppRoleAssignmentName -ShortRoleName $shortRoleMap[$r] -DisplayName $spDisplayName -AppId $spAppId })
+            Assert-RBAC4AppNoNameCollision -Application $application -AssignmentName $assignmentNames -GroupName $generatedGroups -ManagementScopeName $generatedScopes
+
+            # --- Register EXO service principal
+            $exoSpDisplay = '{0}_SP' -f $spDisplayName
+            $null = Register-EXOServicePrincipal -AppId $spAppId -ObjectId $spId -DisplayName $exoSpDisplay
+
+            $currentUserUpn = $null
+            if ($isGroupKind -and $AccessGroupType -ne 'HybridMailEnabledSecurityGroup' -and @($Members | Where-Object { $_ }).Count -gt 0) {
+                try { $currentUserUpn = Get-ConnectionInformation -ErrorAction Stop | Select-Object -First 1 -ExpandProperty UserPrincipalName }
+                catch {
+                    $userMsg = "Could not retrieve the current connection user via Get-ConnectionInformation; connection user filtering will be skipped. Error: $($_.Exception.Message)"
+                    $result.Warnings += $userMsg
+                    Write-Warning -Message $userMsg
+                }
+            }
+
+            foreach ($scopeContext in $scopeContexts) {
+                $scopeRole = $scopeContext.Role
+                $umGroupName = $scopeContext.GroupName
+                $scopeName = $scopeContext.ScopeName
+                $ugResult = $null
+
+                if ($isGroupKind) {
                     $result.ScopeGroupNames += $umGroupName
                     if (-not $result.ScopeGroupName) { $result.ScopeGroupName = $umGroupName }
 
@@ -354,10 +423,10 @@ function Invoke-RBAC4AppConfig {
 
                     # --- Read membership once for this scope group.
                     $existingLinks = if ($AccessGroupType -eq 'M365Group') {
-                        @(Get-UnifiedGroupLinks -Identity $umGroupName -LinkType Members -ErrorAction SilentlyContinue)
+                        @(Get-UnifiedGroupLinks -Identity $umGroupName -LinkType Members -ResultSize Unlimited -ErrorAction SilentlyContinue)
                     }
                     else {
-                        @(Get-DistributionGroupMember -Identity $umGroupName -ErrorAction SilentlyContinue)
+                        @(Get-DistributionGroupMember -Identity $umGroupName -ResultSize Unlimited -ErrorAction SilentlyContinue)
                     }
                     $existingMemberIdentities = @($existingLinks | ForEach-Object {
                             if ($_.PrimarySmtpAddress) { [string]$_.PrimarySmtpAddress } else { [string]$_.Name }
@@ -381,6 +450,8 @@ function Invoke-RBAC4AppConfig {
                         }
                     }
                     else {
+                        $linkAddresses = @($existingLinks | ForEach-Object { [string]$_.PrimarySmtpAddress; [string]$_.Name } | Where-Object { $_ })
+
                         foreach ($member in $Members) {
                             if (-not $member) { continue }
                             $rec = Get-Recipient -Identity $member -ErrorAction SilentlyContinue
@@ -388,31 +459,43 @@ function Invoke-RBAC4AppConfig {
                                 $result.Warnings += "Recipient not found for '$member' (skipped)."
                                 continue
                             }
-                            if ($PSCmdlet.ShouldProcess("$AccessGroupType $umGroupName", "Add member $($rec.PrimarySmtpAddress)")) {
-                                if ($AccessGroupType -in $script:RBAC4AppDistributionGroupTypes) {
-                                    Add-DistributionGroupMember -Identity $umGroupName -Member $rec.PrimarySmtpAddress -BypassSecurityGroupManagerCheck -ErrorAction Stop
+                            # Same rule as New-/Set-RBAC4AppEntry: the operator is never added.
+                            if ($currentUserUpn -and ($member -ieq $currentUserUpn)) {
+                                $result.FilteredMembers += [string]$rec.PrimarySmtpAddress
+                                $filterWarning = "Current connection user '$currentUserUpn' was found in the members list and has been filtered out."
+                                if ($result.Warnings -notcontains $filterWarning) {
+                                    $result.Warnings += $filterWarning
+                                    Write-Warning -Message $filterWarning
                                 }
-                                else {
-                                    Add-UnifiedGroupLinks -Identity $umGroupName -LinkType Members -Links $rec.PrimarySmtpAddress -ErrorAction Stop
-                                }
+                                continue
                             }
-                            $result.MembersAdded += [string]$rec.PrimarySmtpAddress
+                            $needle = [string]$rec.PrimarySmtpAddress
+                            if (($linkAddresses -contains $needle) -or ($rec.Name -and $linkAddresses -contains [string]$rec.Name)) {
+                                $result.MembersAlreadyPresent += $needle
+                                continue
+                            }
+
+                            # One failed member is recorded and must not stop the others or the role assignments.
+                            try {
+                                if ($PSCmdlet.ShouldProcess("$AccessGroupType $umGroupName", "Add member $needle")) {
+                                    $outcome = Add-RBAC4AppScopeGroupMember -AccessGroupType $AccessGroupType -GroupName $umGroupName -Member $needle
+                                    if ($outcome -eq 'AlreadyPresent') { $result.MembersAlreadyPresent += $needle }
+                                    else { $result.MembersAdded += $needle }
+                                }
+                                $linkAddresses += $needle
+                            }
+                            catch {
+                                $result.Errors += "Failed to add member '$needle' to '$umGroupName': $($_.Exception.Message)"
+                            }
                         }
                     }
 
-                    $result.MembersFinal = @($result.MembersFinal + $existingMemberIdentities + $result.MembersAdded | Select-Object -Unique)
+                    $result.MembersFinal = @($result.MembersFinal + $existingMemberIdentities + $result.MembersAlreadyPresent + $result.MembersAdded | Select-Object -Unique)
                 }
 
                 # --- Ensure the management scope the role assignments are bound to. Direct group
                 # binding still derives the name (to recognise an assignment already bound to it)
                 # but creates no scope.
-                $scopeSuffix = if ($roleSuffix) { "-$roleSuffix" } else { '' }
-                $scopeName = Get-RBAC4AppManagementScopeName -DisplayName $spDisplayName -Prefix $ManagementScopePrefix -Name $ManagementScopeName -Suffix $scopeSuffix -AppId $spAppId
-                $scopeContexts += [pscustomobject]@{
-                    Role      = $scopeRole
-                    GroupName = $umGroupName
-                    ScopeName = $scopeName
-                }
                 if ($isDirectGroup) {
                     if ($separateScopePerRole) {
                         $result.RoleScopes += [pscustomobject]@{
@@ -505,6 +588,11 @@ function Invoke-RBAC4AppConfig {
                     }
                     $result.Warnings += $existsMsg
                     Write-Warning -Message $existsMsg
+                    if ($false -eq $existingAssignment.Enabled) {
+                        $disabledMsg = "Role assignment '$rbacNameBase' is disabled, so it grants no access; it was left disabled."
+                        $result.Warnings += $disabledMsg
+                        Write-Warning -Message $disabledMsg
+                    }
                     $result.RoleAssignments += $existingAssignment
                     continue
                 }
@@ -531,15 +619,9 @@ function Invoke-RBAC4AppConfig {
                 }
             }
 
-            if ($rbacNameBase) {
-                # The random id keeps runs in the same second from colliding on one file.
-                $exportPath = Join-Path ([System.IO.Path]::GetTempPath()) ("{0}_{1}_{2}.clixml" -f $rbacNameBase, (Get-Date -Format s).Replace(':', ''), [guid]::NewGuid().ToString('N').Substring(0, 8))
-                try {
-                    [pscustomobject]$result | Export-Clixml $exportPath -Verbose -ErrorAction Stop
-                }
-                catch {
-                    $result.Warnings += "Could not export the summary to '$exportPath': $($_.Exception.Message)"
-                }
+            if ($SummaryPath -and $rbacNameBase) {
+                try { Export-RBAC4AppSummary -Summary ([pscustomobject]$result) -Folder $SummaryPath -Name $rbacNameBase }
+                catch { $result.Warnings += "Could not export the summary to '$SummaryPath': $($_.Exception.Message)" }
             }
         }
         catch {

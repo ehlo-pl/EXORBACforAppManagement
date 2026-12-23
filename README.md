@@ -594,7 +594,10 @@ New-RBAC4AppEntry -RegisteredAppName 'Contoso Mail App' -AccessGroupType HybridM
 `CloudMailEnabledSecurityGroup` or `DistributionList`.
 
 Returns a summary `[pscustomobject]` (resolved identity, group name, normalized roles, assignment
-names, `Warnings`, `Errors`) and also exports it to `$env:TEMP\<name>_<timestamp>_<8 hex>.clixml`. If that export fails, the summary carries a warning.
+names, `Warnings`, `Errors`) and writes no file. To keep a copy, pass
+`-SummaryPath <folder>` (also on `Invoke-RBAC4AppConfig`): it is saved there as
+`<name>_<timestamp>_<8 hex>.clixml`. The file holds tenant and mailbox details, so choose a suitable
+folder. If the export fails, the summary carries a warning.
 
 #### Automation / CI usage (`-FailOnError`)
 
@@ -833,7 +836,7 @@ group creation, member addition, EXO service principal registration, and managem
 assignments — without calling any Microsoft Graph cmdlet.
 
 Returns the same summary object shape as `New-RBAC4AppEntry` (`ResolvedDisplay`, `AppId`,
-`SpObjectId`, `ScopeGroupName`, `RolesNormalized`, `RoleAssignmentsName`, `MembersAdded`,
+`SpObjectId`, `ScopeGroupName`, `RolesNormalized`, `RoleAssignmentsName`, `MembersAdded`, `MembersAlreadyPresent`,
 `MembersFinal`, `Warnings`, `Errors`).
 
 ```powershell

@@ -9,9 +9,9 @@ BeforeAll {
     function global:Get-ServicePrincipal { [CmdletBinding()] param([string]$Identity) }
     function global:Get-ManagementRoleAssignment { [CmdletBinding()] param([string]$Role, [string]$Identity) }
     function global:Get-UnifiedGroup { [CmdletBinding()] param([string]$Identity) }
-    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType) }
+    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType, $ResultSize) }
     function global:Get-DistributionGroup { [CmdletBinding()] param([string]$Identity) }
-    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity) }
+    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity, $ResultSize) }
     function global:Get-ManagementScope { [CmdletBinding()] param([string]$Identity) }
     function global:Get-Recipient { [CmdletBinding()] param([string]$Identity, [string]$RecipientPreviewFilter, [string]$Anr, $ResultSize) }
 

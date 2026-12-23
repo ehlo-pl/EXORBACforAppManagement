@@ -85,6 +85,63 @@ No version had been published, so this is a clean break without deprecation shim
   skipped assignments, grouped errors, warnings, and the before/after file count.
 
 ### Fixed
+- Two applications whose names sanitize to the same value (`Mail App` / `Mail.App`, or identical
+  display names) no longer share access. `New-`/`Set-RBAC4AppEntry` and `Invoke-RBAC4AppConfig` stop
+  before changing anything when a generated role assignment, scope group or management scope name is
+  already used by another application (private `Assert-RBAC4AppNoNameCollision`). Before, members
+  could be added to the other application's group and `Set-` could move its assignment. Explicitly
+  named groups and scopes can still be shared. An unidentifiable assignee, or a failed read of role
+  assignments, also stops the run.
+- `Test-RBAC4AppEntry` matches the assignee exactly instead of by name substring, and warns when the
+  expected assignment is held by another application.
+- `New-RBAC4AppConfig -Repository` no longer carries one piped application's state file settings
+  over to the next.
+- Management scope filters are compared by structure: a changed grouping of `-and`/`-or`, or
+  parentheses/spaces inside a quoted value, is now detected as a difference. An unparenthesized mix
+  of `-and` and `-or` that Exchange Online stores with added parentheses is reported as different.
+- Adding a member who is already in the scope group no longer aborts provisioning. Such members are
+  listed in `MembersAlreadyPresent` (new on `New-RBAC4AppEntry` and `Invoke-RBAC4AppConfig`), and a
+  member that cannot be added is recorded in `Errors` while the rest of the run continues.
+- `src/utils/compare-RAgrantedVsProtected.ps1` used a wrong Microsoft Graph AppId and so reported no
+  Graph mailbox permission as unrestricted; it also checks `Mail.ReadBasic` and `MailboxSettings.*`
+  now. Re-run any earlier report.
+- `Get-RBAC4AppEntry` no longer resolves a deleted scope group to another group whose name merely
+  starts the same: only a single exact name, display name or alias match is accepted.
+- A scope group whose members cannot be read now reports `ScopeGroupResolved` `$false` with a warning,
+  instead of looking empty, and `Export-RBAC4AppConfig` refuses it without `-Force`. Member reads use
+  `-ResultSize Unlimited` everywhere, so groups over 1,000 members are read in full.
+- `Invoke-RBAC4AppConfig -FailOnError` works for files holding several configs: every entry is
+  processed, then one error record is written per failed entry.
+- Disabled role assignments: `Export-RBAC4AppConfig` refuses them without `-Force`;
+  `Test-RBAC4AppEntry` reports them as not valid; `Set-RBAC4AppEntry` leaves them unchanged and is not
+  valid (both list them in the new `RoleAssignmentsDisabled`); `New-RBAC4AppEntry` and
+  `Invoke-RBAC4AppConfig` warn.
+- `Remove-RBAC4AppEntry` removes nothing when the scope group, the pre-0.9.0 list or the management
+  scope cannot be read. Before, a failed group read skipped the check for real members.
+  `Set-RBAC4AppEntry` and the group functions also stop on a failed read instead of creating a group.
+- Explicit group names with spaces, dots or underscores work: an existing group with exactly that name
+  is used, otherwise the sanitized name (`My Scope_Group` -> `MyScopeGroup`) is used throughout and
+  reported in `ScopeGroupName`.
+- YAML configs and state files accept `[a, b]` lists, plain and single-quoted values and trailing
+  comments. **Breaking:** anything else that used to be skipped or misread, including unknown or
+  repeated keys, now fails with its line number.
+- **Breaking:** an unknown role stops `New-`/`Set-`/`Test-RBAC4AppEntry`, `New-RBAC4AppConfig`,
+  `Invoke-RBAC4AppConfig` and `Convert-ApplicationAccessPolicyToRBAC -Role` before any change.
+- `Set-RBAC4AppEntry` removes and recreates an assignment only when Exchange Online reports the scope
+  change as unsupported, and restores the original when that fails. Other errors leave it unchanged.
+- Relative `-OutputPath`/`-Path` values of `New-RBAC4AppConfig` and `Export-RBAC4AppConfig` follow the
+  current PowerShell location.
+- The release workflow fails when the tag does not match `ModuleVersion`.
+- `New-RBAC4AppEntry` and `Invoke-RBAC4AppConfig` list a member in `MembersAdded`/`MembersFinal` only
+  when it was added, not under `-WhatIf` or after answering "No".
+- **Breaking:** `New-RBAC4AppEntry` and `Invoke-RBAC4AppConfig` no longer leave a `.clixml` summary
+  with tenant and mailbox details in the temp folder. Pass the new `-SummaryPath <folder>` to save it.
+- `Invoke-RBAC4AppConfig` leaves the connected operator out of `Members` (reported in
+  `FilteredMembers`), like `New-` and `Set-RBAC4AppEntry`.
+- `Convert-ApplicationAccessPolicyToRBAC` and the private `Invoke-MsGraphEntraIDApiPerm` read all pages
+  of an application's granted permissions.
+- CI checks Windows PowerShell 5.1, Dependabot updates the GitHub Actions, `SECURITY.md` says how to
+  report a vulnerability, and the unreachable publish code is gone from `src/build.ps1`.
 - **Safety:** `Remove-RBAC4AppEntry` decides which scoped assignments are its own (and so removed)
   by exact identity - the assignee must resolve to this service principal (object id, or AppId when
   no object id) - instead of a name/AppId substring. Before, `-RegisteredAppName 'Mail'` could

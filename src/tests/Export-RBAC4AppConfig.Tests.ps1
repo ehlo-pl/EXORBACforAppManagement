@@ -6,9 +6,9 @@ BeforeAll {
     function global:Get-ServicePrincipal { [CmdletBinding()] param([string]$Identity) }
     function global:Get-ManagementRoleAssignment { [CmdletBinding()] param([string]$Role, [string]$Identity) }
     function global:Get-UnifiedGroup { [CmdletBinding()] param([string]$Identity) }
-    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType) }
+    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType, $ResultSize) }
     function global:Get-DistributionGroup { [CmdletBinding()] param([string]$Identity) }
-    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity) }
+    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity, $ResultSize) }
     function global:Get-ManagementScope { [CmdletBinding()] param([string]$Identity) }
     function global:Get-Recipient { [CmdletBinding()] param([string]$Identity, [string]$RecipientPreviewFilter, [string]$Anr, $ResultSize) }
 
@@ -410,7 +410,7 @@ Describe 'Export-RBAC4AppConfig' {
             $errors = @()
             Get-RBAC4AppEntry -WarningAction SilentlyContinue | Export-RBAC4AppConfig -Path $dir -ErrorVariable errors -ErrorAction SilentlyContinue
 
-            ($errors -join ';') | Should -Match "scope group 'Um365RAo1-Gone' could not be read"
+            ($errors -join ';') | Should -Match "scope group 'Um365RAo1-Gone' or its members could not be read"
             ($errors -join ';') | Should -Match '-Force'
             @(Get-ChildItem -LiteralPath $dir).Name | Should -Be @('rbac4app-AppMailboxSettings-Tailspin.yml')
         }
@@ -577,5 +577,99 @@ Describe 'Export-RBAC4AppConfig failure paths' {
 
         ($errors -join ';') | Should -Match $Pattern
         Test-Path -LiteralPath $dir | Should -BeFalse
+    }
+}
+
+Describe 'Export-RBAC4AppConfig unreadable scopes and disabled assignments' {
+    BeforeEach {
+        $script:newAssignment = {
+            param($Name, $Role, $Enabled)
+            [pscustomobject]@{ Name = $Name; Role = $Role; RoleAssigneeName = 'Tailspin_SP'; RoleAssigneeType = 'ServicePrincipal'; CustomRecipientWriteScope = $null; CustomResourceScope = $script:TailspinScope; RecipientWriteScope = 'Group'; Enabled = $Enabled }
+        }
+        $script:assignments = @(& $script:newAssignment 'AppMailR-Tailspin' 'Application Mail.Read' $true)
+        $script:folder = (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid()))).FullName
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { $script:assignments }
+        Mock -ModuleName EXORBACforAppManagement Get-ServicePrincipal { $script:ExoServicePrincipals }
+        Mock -ModuleName EXORBACforAppManagement Get-UnifiedGroup { }
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroup { [pscustomobject]@{ RecipientTypeDetails = 'MailUniversalDistributionGroup' } }
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroupMember { [pscustomobject]@{ PrimarySmtpAddress = 'shared@tailspin.com' } }
+        Mock -ModuleName EXORBACforAppManagement Get-Recipient { }
+    }
+
+    It 'does not resolve a deleted group to one that only shares its prefix, and refuses the export' {
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroup { }
+        Mock -ModuleName EXORBACforAppManagement Get-Recipient { [pscustomobject]@{ Name = 'UDLRAo1P-TailspinTwo'; DisplayName = 'UDLRAo1P-TailspinTwo'; Alias = 'x'; RecipientTypeDetails = 'MailUniversalDistributionGroup' } }
+        $row = Get-RBAC4AppEntry -WarningAction SilentlyContinue
+        $row.ScopeGroupResolved | Should -BeFalse
+        $row.ScopeMembers | Should -BeNullOrEmpty
+        $row.Warnings -join ';' | Should -Match 'Could not resolve scope group'
+
+        $row | Export-RBAC4AppConfig -Path $script:folder -ErrorVariable errs -ErrorAction SilentlyContinue
+        "$errs" | Should -Match 'without -Force'
+        Get-ChildItem $script:folder | Should -BeNullOrEmpty
+    }
+
+    It 'does not pick one of several groups that match exactly' {
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroup { }
+        Mock -ModuleName EXORBACforAppManagement Get-Recipient { 1..2 | ForEach-Object { [pscustomobject]@{ Name = "g$_"; DisplayName = 'UDLRAo1P-Tailspin'; Alias = "g$_"; RecipientTypeDetails = 'MailUniversalDistributionGroup' } } }
+        (Get-RBAC4AppEntry -WarningAction SilentlyContinue).ScopeGroupResolved | Should -BeFalse
+    }
+
+    It 'reports a failed member read (<Type>) and refuses the export without -Force' -ForEach @(
+        @{ Type = 'DistributionList' }
+        @{ Type = 'M365Group' }
+    ) {
+        if ($Type -eq 'M365Group') { Mock -ModuleName EXORBACforAppManagement Get-UnifiedGroup { [pscustomobject]@{ Name = 'g' } } }
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroupMember { throw 'throttled' }
+        Mock -ModuleName EXORBACforAppManagement Get-UnifiedGroupLinks { throw 'throttled' }
+        $row = Get-RBAC4AppEntry -WarningAction SilentlyContinue
+        $row.ScopeGroupType | Should -Be $Type
+        $row.ScopeGroupResolved | Should -BeFalse
+        $row.Warnings -join ';' | Should -Match 'Could not read the members.*throttled'
+
+        $row | Export-RBAC4AppConfig -Path $script:folder -ErrorVariable errs -ErrorAction SilentlyContinue
+        "$errs" | Should -Match 'members could not be read'
+        Get-ChildItem $script:folder | Should -BeNullOrEmpty
+
+        $forced = $row | Export-RBAC4AppConfig -Path $script:folder -Force -PassThru -WarningAction SilentlyContinue
+        $forced.Config.RbacScope.AccessGroupType | Should -Be 'HybridMailEnabledSecurityGroup'
+    }
+
+    It 'writes a relative path (<Path>) below the current location' -ForEach @(@{ Path = '.' }, @{ Path = './one.yml' }, @{ Path = '' }) {
+        $target = if ($Path) { @{ Path = $Path } } else { @{} }
+        Push-Location $script:folder
+        try { $written = Get-RBAC4AppEntry | Export-RBAC4AppConfig -PassThru @target }
+        finally { Pop-Location }
+        Split-Path $written.Path | Should -Be $script:folder
+        Test-Path $written.Path | Should -BeTrue
+    }
+
+    It 'reads the whole membership and still accepts an empty group' {
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroupMember { }
+        (Get-RBAC4AppEntry).ScopeGroupResolved | Should -BeTrue
+        Should -Invoke -ModuleName EXORBACforAppManagement Get-DistributionGroupMember -Times 1 -Exactly -ParameterFilter { $ResultSize -eq 'Unlimited' }
+    }
+
+    It 'warns when the recipients of a filter scope cannot be previewed' {
+        $script:assignments[0].RecipientWriteScope = 'CustomRecipientScope'
+        $script:assignments[0].CustomResourceScope = 'MyScope'
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementScope { [pscustomobject]@{ Name = 'MyScope'; RecipientFilter = "Department -eq 'x' -and City -eq 'y'" } }
+        Mock -ModuleName EXORBACforAppManagement Get-Recipient { throw 'throttled' }
+        (Get-RBAC4AppEntry -WarningAction SilentlyContinue).Warnings -join ';' | Should -Match 'Could not preview the recipients.*throttled'
+    }
+
+    It 'refuses a disabled assignment without -Force but still exports the enabled ones (-PerApplication)' {
+        $script:assignments += & $script:newAssignment 'AppMailSend-Tailspin' 'Application Mail.Send' $false
+        $written = Get-RBAC4AppEntry | Export-RBAC4AppConfig -Path $script:folder -PerApplication -PassThru -ErrorVariable errs -ErrorAction SilentlyContinue
+        "$errs" | Should -Match "'AppMailSend-Tailspin' without -Force because it is disabled"
+        $written | Should -HaveCount 1
+        @($written.Config.Rbac.Roles) | Should -Be @('Application Mail.Read')
+    }
+
+    It 'exports a disabled assignment with -Force and records a warning in the config' {
+        $script:assignments = @(& $script:newAssignment 'AppMailSend-Tailspin' 'Application Mail.Send' $false)
+        $written = Get-RBAC4AppEntry | Export-RBAC4AppConfig -Path $script:folder -Force -PassThru -WarningVariable warned -WarningAction SilentlyContinue
+        "$warned" | Should -Match 'is disabled in Exchange Online'
+        $written.Config.Runtime.CollectedWarnings -join ';' | Should -Match 'is disabled in Exchange Online'
     }
 }

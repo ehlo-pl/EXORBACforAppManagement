@@ -63,3 +63,33 @@ Describe 'EXORBACforAppManagement module' {
         }
     }
 }
+
+Describe 'Release workflow' {
+    It 'accepts only a tag that matches the module version' {
+        $repoRoot = Join-Path $PSScriptRoot '..' '..'
+        $workflow = Get-Content (Join-Path $repoRoot '.github' 'workflows' 'release.yml') -Raw
+        $workflow -match '(?s)Check that the tag matches.*?run: \|\r?\n(.*?)\r?\n\r?\n' | Should -BeTrue
+        $check = [scriptblock]::Create($Matches[1])
+        $version = (Import-PowerShellDataFile (Join-Path $repoRoot 'src' 'EXORBACforAppManagement' 'EXORBACforAppManagement.psd1')).ModuleVersion
+        $savedTag = $env:RELEASE_TAG
+        Push-Location $repoRoot
+        try {
+            $env:RELEASE_TAG = "v$version"
+            { & $check } | Should -Not -Throw
+            $env:RELEASE_TAG = 'v99.0.0'
+            { & $check } | Should -Throw '*does not match ModuleVersion*'
+        }
+        finally {
+            $env:RELEASE_TAG = $savedTag
+            Pop-Location
+        }
+    }
+}
+
+Describe 'Windows PowerShell smoke test script' {
+    It 'passes on this PowerShell version' {
+        $script = Join-Path $PSScriptRoot '..' 'utils' 'Test-WindowsPowerShell.ps1'
+        $output = & ([System.Diagnostics.Process]::GetCurrentProcess().Path) -NoProfile -File $script 2>&1 | Out-String
+        $LASTEXITCODE | Should -Be 0 -Because $output
+    }
+}

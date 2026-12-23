@@ -11,7 +11,7 @@ BeforeAll {
 
     function global:Get-ApplicationAccessPolicy { [CmdletBinding()] param([string]$AppId) }
     function global:Get-MgServicePrincipal { [CmdletBinding()] param([string]$Filter) }
-    function global:Get-MgServicePrincipalAppRoleAssignment { [CmdletBinding()] param([string]$ServicePrincipalId) }
+    function global:Get-MgServicePrincipalAppRoleAssignment { [CmdletBinding()] param([string]$ServicePrincipalId, [switch]$All) }
 
     $script:Policies = @(
         [pscustomobject]@{

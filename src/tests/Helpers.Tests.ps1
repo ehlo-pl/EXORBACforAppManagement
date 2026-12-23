@@ -308,9 +308,10 @@ Describe 'ConvertTo-RBAC4AppConfig' {
 
         It 'reads only the current layout: no legacy keys and no version-dependent defaults' {
             InModuleScope EXORBACforAppManagement {
-                # Keys older schemas used (top-level GeneratedAt/TenantId, Metadata.NetworkAccessIPRange) are ignored.
+                # Keys older schemas used (top-level GeneratedAt/TenantId, Metadata.NetworkAccessIPRange) are never read: unknown keys fail.
                 $yaml = "SchemaVersion: `"4.4`"`nGeneratedAt: `"2026-01-01T00:00:00Z`"`nTenantId: `"legacy-t`"`nApplication:`n  AppId: `"a`"`nMetadata:`n  NetworkAccessIPRange: `"10.0.0.0/24`"`n"
-                $parsed = ConvertFrom-RBAC4AppYaml -Content $yaml
+                { ConvertFrom-RBAC4AppYaml -Content $yaml } | Should -Throw "*line 2: 'GeneratedAt'; line 3: 'TenantId'; line 7: 'Metadata.NetworkAccessIPRange'*"
+                $parsed = ConvertFrom-RBAC4AppYaml -Content $yaml -Raw -WarningAction SilentlyContinue
                 $parsed.Runtime.GeneratedAt | Should -BeExactly ''
                 $parsed.Application.TenantId | Should -BeExactly ''
                 $parsed.Metadata.NetworkAccessIP4Range | Should -BeExactly ''
@@ -550,7 +551,7 @@ Describe 'Resolve-RBAC4AppScope security group type (IsDirSynced)' {
     BeforeAll {
         function global:Get-UnifiedGroup { param([string]$Identity) }
         function global:Get-DistributionGroup { param([string]$Identity) }
-        function global:Get-DistributionGroupMember { param([string]$Identity) }
+        function global:Get-DistributionGroupMember { param([string]$Identity, $ResultSize) }
         function global:Get-ManagementScope { param([string]$Identity) }
     }
 
@@ -766,5 +767,109 @@ Describe 'ConvertTo-RBAC4AppM365Dsc (Microsoft365DSC rendering)' {
             ConvertTo-RBAC4AppDscLiteral -Value $true | Should -Be '$true'
             ConvertTo-RBAC4AppDscLiteral -Value $false | Should -Be '$false'
         }
+    }
+}
+
+Describe 'ConvertFrom-RBAC4AppYaml hand-written files' {
+    BeforeAll {
+        $script:parse = { param($Yaml) InModuleScope EXORBACforAppManagement -Parameters @{ Yaml = $Yaml } { ConvertFrom-RBAC4AppYaml -Content $Yaml } }
+    }
+
+    It 'reads plain and quoted scalars, flow and block lists, and comments' {
+        $c = & $script:parse @"
+---
+SchemaVersion: 4.4 # current
+Application:   # who
+  DisplayName: 'Contoso''s app #1'
+  AppId: abc#def
+  TenantId: null
+Rbac:
+  Roles: [Mail.Send, "Mail.Read", 'Calendars.Read']  # three
+RbacScope:
+  ScopeKind: Filter
+  ScopeFilter: Department -eq 'Sales'
+  Members: []
+  ManagedBy:
+  - o1@x   # first
+  - "o2 # not a comment"
+  BootstrapMember: ""
+Metadata:
+  Description: "a \"b\" \\ c"
+"@
+        $c.SchemaVersion | Should -BeExactly '4.4'
+        $c.Application.DisplayName | Should -BeExactly "Contoso's app #1"
+        $c.Application.AppId | Should -BeExactly 'abc#def'
+        $c.Application.TenantId | Should -BeExactly ''
+        @($c.Rbac.Roles) | Should -Be @('Mail.Send', 'Mail.Read', 'Calendars.Read')
+        $c.RbacScope.ScopeFilter | Should -BeExactly "Department -eq 'Sales'"
+        @($c.RbacScope.Members) | Should -HaveCount 0
+        @($c.RbacScope.ManagedBy) | Should -Be @('o1@x', 'o2 # not a comment')
+        $c.RbacScope.BootstrapMember | Should -BeExactly ''
+        $c.Metadata.Description | Should -BeExactly 'a "b" \ c'
+    }
+
+    It 'fails with the line number: <Yaml>' -ForEach @(
+        @{ Yaml = "RbacScope:`n  Membres: [a@x]"; Message = "*line 2: 'RbacScope.Membres'*" }
+        @{ Yaml = "Rbca:`n  Roles: [a]"; Message = "*line 1: 'Rbca'*" }
+        @{ Yaml = "Rbac:`n  Roles: Mail.Send"; Message = "Line 2:*must be a list*" }
+        @{ Yaml = "Rbac:`n  Roles: [Mail.Send,"; Message = 'Line 2:*' }
+        @{ Yaml = "Rbac:`n  Roles: [[a]]"; Message = 'Line 2:*' }
+        @{ Yaml = "Rbac:`n  Roles: [a] b"; Message = 'Line 2: unexpected text*' }
+        @{ Yaml = "Metadata:`n  Description: |`n    text"; Message = 'Line 2: unsupported*' }
+        @{ Yaml = "Metadata:`n  Description: `"abc"; Message = 'Line 2: missing closing double*' }
+        @{ Yaml = "Metadata:`n  Description: 'abc"; Message = 'Line 2: missing closing single*' }
+        @{ Yaml = "RbacScope:`n  ScopeFilter: 'a' -eq 'b'"; Message = 'Line 2: unexpected text*' }
+        @{ Yaml = "Application:`n  - x"; Message = 'Line 2: list item outside*' }
+        @{ Yaml = "Application:`n  AppId: a`n  AppId: b"; Message = "Line 3:*more than once*" }
+        @{ Yaml = "Rbac:`nRbac:"; Message = 'Line 2:*more than once*' }
+        @{ Yaml = "  AppId: a"; Message = 'Line 1:*not inside a section*' }
+        @{ Yaml = "Rbac: x"; Message = 'Line 1:*cannot have a value*' }
+        @{ Yaml = "Application:`n  just text"; Message = 'Line 2: expected*' }
+    ) {
+        { & $script:parse $Yaml } | Should -Throw $Message
+    }
+
+    It 'leaves a file of another schema version to the caller''s version check' {
+        (& $script:parse "SchemaVersion: `"2.0`"`nOld:`n  ManagedBy: x").SchemaVersion | Should -BeExactly '2.0'
+    }
+}
+
+Describe 'Test-RBAC4AppNotFoundError' {
+    It '<Text> -> <Expected>' -ForEach @(
+        @{ Text = "The operation couldn't be performed because object 'g' couldn't be found on 'DC01'."; Expected = $true }
+        @{ Text = 'not found'; Expected = $true }
+        @{ Text = 'The request was throttled.'; Expected = $false }
+        @{ Text = 'Access denied.'; Expected = $false }
+    ) {
+        InModuleScope EXORBACforAppManagement -Parameters @{ Text = $Text; Expected = $Expected } {
+            try { throw $Text } catch { Test-RBAC4AppNotFoundError -ErrorRecord $_ | Should -Be $Expected }
+        }
+    }
+
+    It 'does not count a missing cmdlet' {
+        InModuleScope EXORBACforAppManagement {
+            try { Get-NoSuchCmdletAnywhere } catch { Test-RBAC4AppNotFoundError -ErrorRecord $_ | Should -BeFalse }
+        }
+    }
+}
+
+Describe 'Export-RBAC4AppSummary' {
+    It 'creates the folder and writes a readable, uniquely named file per call' {
+        $folder = Join-Path $TestDrive 'new/summary'
+        InModuleScope EXORBACforAppManagement -Parameters @{ Folder = $folder } {
+            1..2 | ForEach-Object { Export-RBAC4AppSummary -Summary ([pscustomobject]@{ AppId = 'a' }) -Folder $Folder -Name 'AppMailSend-X' }
+        }
+        $files = @(Get-ChildItem $folder -Filter 'AppMailSend-X_*.clixml')
+        $files | Should -HaveCount 2
+        (Import-Clixml $files[0].FullName).AppId | Should -Be 'a'
+    }
+
+    It 'writes nothing under -WhatIf' {
+        $folder = Join-Path $TestDrive 'whatif'
+        InModuleScope EXORBACforAppManagement -Parameters @{ Folder = $folder } {
+            $WhatIfPreference = $true
+            Export-RBAC4AppSummary -Summary ([pscustomobject]@{ AppId = 'a' }) -Folder $Folder -Name 'X'
+        }
+        Test-Path $folder | Should -BeFalse
     }
 }

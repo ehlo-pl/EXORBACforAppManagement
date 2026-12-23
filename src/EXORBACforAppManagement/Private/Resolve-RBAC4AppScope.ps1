@@ -18,8 +18,9 @@ function Resolve-RBAC4AppScope {
     # Group type is determined by probing Get-UnifiedGroup first (M365Group), then
     # Get-DistributionGroup - whose RecipientTypeDetails distinguishes a plain distribution list
     # from a mail-enabled security group ('MailUniversalSecurityGroup') - and, when neither finds
-    # it, Get-Recipient -Anr (exact Name/DisplayName/Alias match, or a single group hit), typed by
-    # RecipientTypeDetails (GroupMailbox = M365Group). A mail-enabled security group is
+    # it, Get-Recipient -Anr, typed by RecipientTypeDetails (GroupMailbox = M365Group). ANR also
+    # matches prefixes, so only one exact Name/DisplayName/Alias match is accepted: a lone hit with
+    # another name is a different group. A mail-enabled security group is
     # CloudMailEnabledSecurityGroup only when it reports IsDirSynced = $false (Exchange-Online
     # mastered, so Invoke-RBAC4AppConfig may manage it); a synced one - or one whose IsDirSynced is
     # unknown - is HybridMailEnabledSecurityGroup (reference-only), the safe default.
@@ -29,7 +30,8 @@ function Resolve-RBAC4AppScope {
     # Returns a [pscustomobject] with ScopeName (the scope group name for Group/GroupDirect kinds,
     # otherwise the management scope name), ScopeGroupName, ScopeGroupType, Members (always an
     # array), ManagementScope, ScopeKind, ScopeFilter, Source (ManagementScope, Legacy, or None),
-    # GroupResolved (whether a Group/GroupDirect scope group was actually read), and Warnings
+    # GroupResolved (whether a Group/GroupDirect scope group and its members were actually read; a
+    # failed member read must not look like an empty group), and Warnings
     # (string[]). Never throws and never writes warnings itself: unresolvable pieces produce empty
     # values plus a message in Warnings, and the caller decides how to surface it.
     #
@@ -63,55 +65,57 @@ function Resolve-RBAC4AppScope {
         else { 'HybridMailEnabledSecurityGroup' }
     }
 
+    # Full membership; throws when it cannot be read.
+    function Read-GroupMember([string] $groupType, [string] $identity) {
+        $links = if ($groupType -eq 'M365Group') {
+            @(Get-UnifiedGroupLinks -Identity $identity -LinkType Members -ResultSize Unlimited -ErrorAction Stop)
+        }
+        else {
+            @(Get-DistributionGroupMember -Identity $identity -ResultSize Unlimited -ErrorAction Stop)
+        }
+        Get-MemberAddress $links
+    }
+
     function Get-GroupInfo([string] $groupName) {
         $key = "group:$groupName"
         if ($Cache.ContainsKey($key)) { return $Cache[$key] }
 
         $groupType = $null
         $members = @()
+        $membersRead = $false
+        $memberIdentity = $groupName
         $groupWarnings = @()
         if (Get-UnifiedGroup -Identity $groupName -ErrorAction SilentlyContinue) {
             $groupType = 'M365Group'
-            $members = Get-MemberAddress @(Get-UnifiedGroupLinks -Identity $groupName -LinkType Members -ErrorAction SilentlyContinue)
         }
         else {
             $dist = Get-DistributionGroup -Identity $groupName -ErrorAction SilentlyContinue
             if ($dist) {
                 $groupType = if ([string]$dist.RecipientTypeDetails -eq 'MailUniversalSecurityGroup') { & $securityGroupType $dist } else { 'DistributionList' }
-                $members = Get-MemberAddress @(Get-DistributionGroupMember -Identity $groupName -ErrorAction SilentlyContinue)
             }
             else {
                 # Last resort: ambiguous name resolution. The stored name may be a display name, an
                 # alias, or otherwise not a valid -Identity (e.g. renamed group), which ANR still
-                # finds. Prefer an exact Name/DisplayName/Alias match; accept a lone group hit.
+                # finds. Exact Name/DisplayName/Alias matches only (see above).
                 $anrHit = $null
                 try {
                     $candidates = @(Get-Recipient -Anr $groupName -ResultSize 50 -ErrorAction Stop |
                             Where-Object { [string]$_.RecipientTypeDetails -in @('GroupMailbox', 'MailUniversalDistributionGroup', 'MailNonUniversalGroup', 'MailUniversalSecurityGroup') })
-                    $anrHit = $candidates | Where-Object {
-                        $groupName -in @([string]$_.Name, [string]$_.DisplayName, [string]$_.Alias)
-                    } | Select-Object -First 1
-                    if (-not $anrHit -and $candidates.Count -eq 1) { $anrHit = $candidates[0] }
+                    $exact = @($candidates | Where-Object {
+                            $groupName -in @([string]$_.Name, [string]$_.DisplayName, [string]$_.Alias)
+                        })
+                    if ($exact.Count -eq 1) { $anrHit = $exact[0] }
                 }
                 catch {
                     Write-Verbose ("Get-Recipient -Anr '{0}' failed: {1}" -f $groupName, $_.Exception.Message)
                 }
 
                 if ($anrHit) {
-                    $anrIdentity = if ($anrHit.Guid) { [string]$anrHit.Guid } elseif ($anrHit.Identity) { [string]$anrHit.Identity } else { [string]$anrHit.Name }
-                    switch ([string]$anrHit.RecipientTypeDetails) {
-                        'GroupMailbox' {
-                            $groupType = 'M365Group'
-                            $members = Get-MemberAddress @(Get-UnifiedGroupLinks -Identity $anrIdentity -LinkType Members -ErrorAction SilentlyContinue)
-                        }
-                        'MailUniversalSecurityGroup' {
-                            $groupType = & $securityGroupType $anrHit
-                            $members = Get-MemberAddress @(Get-DistributionGroupMember -Identity $anrIdentity -ErrorAction SilentlyContinue)
-                        }
-                        default {
-                            $groupType = 'DistributionList'
-                            $members = Get-MemberAddress @(Get-DistributionGroupMember -Identity $anrIdentity -ErrorAction SilentlyContinue)
-                        }
+                    $memberIdentity = if ($anrHit.Guid) { [string]$anrHit.Guid } elseif ($anrHit.Identity) { [string]$anrHit.Identity } else { [string]$anrHit.Name }
+                    $groupType = switch ([string]$anrHit.RecipientTypeDetails) {
+                        'GroupMailbox' { 'M365Group' }
+                        'MailUniversalSecurityGroup' { & $securityGroupType $anrHit }
+                        default { 'DistributionList' }
                     }
                     Write-Verbose ("Scope group '{0}' resolved via Get-Recipient -Anr to '{1}' ({2})." -f $groupName, $anrHit.Name, $groupType)
                 }
@@ -121,12 +125,22 @@ function Resolve-RBAC4AppScope {
             }
         }
 
-        $info = [pscustomobject]@{ ScopeGroupType = $groupType; Members = @($members); Warnings = @($groupWarnings) }
+        if ($groupType) {
+            try {
+                $members = Read-GroupMember $groupType $memberIdentity
+                $membersRead = $true
+            }
+            catch {
+                $groupWarnings += "Could not read the members of scope group '{0}' ({1}); its membership will be omitted." -f $groupName, $_.Exception.Message
+            }
+        }
+
+        $info = [pscustomobject]@{ ScopeGroupType = $groupType; Members = @($members); Resolved = $membersRead; Warnings = @($groupWarnings) }
         $Cache[$key] = $info
         $info
     }
 
-    function ConvertTo-ScopeResult($scopeName, $groupName, $groupType, $members, $managementScope, $kind, $filter, $source, $warnings) {
+    function ConvertTo-ScopeResult($scopeName, $groupName, $groupType, $members, $managementScope, $kind, $filter, $source, $warnings, [bool] $groupResolved = $false) {
         [pscustomobject][ordered]@{
             ScopeName       = $scopeName
             ScopeGroupName  = $groupName
@@ -136,7 +150,7 @@ function Resolve-RBAC4AppScope {
             ScopeKind       = $kind
             ScopeFilter     = $filter
             Source          = $source
-            GroupResolved   = [bool]($kind -in @('Group', 'GroupDirect') -and $groupType)
+            GroupResolved   = $groupResolved
             Warnings        = @($warnings | Where-Object { $_ })
         }
     }
@@ -177,7 +191,7 @@ function Resolve-RBAC4AppScope {
                             $groupName = [string]$rec.Name
                             if (-not $groupName) { $groupName = [string]$rec.DisplayName }
                             $info = Get-GroupInfo $groupName
-                            $resolved = ConvertTo-ScopeResult $groupName $groupName $info.ScopeGroupType $info.Members $candidate 'Group' $filter 'ManagementScope' $info.Warnings
+                            $resolved = ConvertTo-ScopeResult $groupName $groupName $info.ScopeGroupType $info.Members $candidate 'Group' $filter 'ManagementScope' $info.Warnings $info.Resolved
                         }
                         else {
                             $msg = "Could not resolve the group '{0}' referenced by management scope '{1}'; its type and membership will be omitted." -f $dn, $candidate
@@ -191,7 +205,9 @@ function Resolve-RBAC4AppScope {
                         $members = @()
                         $previewWarnings = @()
                         if ($filter) {
-                            $preview = @(Get-Recipient -RecipientPreviewFilter $filter -ResultSize $PreviewLimit -ErrorAction SilentlyContinue)
+                            $preview = @()
+                            try { $preview = @(Get-Recipient -RecipientPreviewFilter $filter -ResultSize $PreviewLimit -ErrorAction Stop) }
+                            catch { $previewWarnings += "Could not preview the recipients of management scope '{0}' ({1}); ScopeMembers will be omitted." -f $candidate, $_.Exception.Message }
                             if ($preview.Count -ge $PreviewLimit) {
                                 $previewWarnings += "Management scope '{0}' matches at least {1} recipients; ScopeMembers is truncated." -f $candidate, $PreviewLimit
                             }
@@ -220,5 +236,5 @@ function Resolve-RBAC4AppScope {
         return ConvertTo-ScopeResult $null $null $null @() $null $null $null 'None' @()
     }
     $info = Get-GroupInfo $groupName
-    ConvertTo-ScopeResult $groupName $groupName $info.ScopeGroupType $info.Members $null 'GroupDirect' $null 'Legacy' $info.Warnings
+    ConvertTo-ScopeResult $groupName $groupName $info.ScopeGroupType $info.Members $null 'GroupDirect' $null 'Legacy' $info.Warnings $info.Resolved
 }

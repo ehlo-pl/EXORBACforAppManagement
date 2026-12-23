@@ -15,7 +15,7 @@ The function supports -WhatIf and -Confirm through SupportsShouldProcess.
 .PARAMETER Name
 Name and Alias of the Unified Group. Sanitized via Format-RBAC4AppSafeName (<= 63 chars, alphanumeric/dash
 only - spaces, tabs, commas, semicolons, and other characters Exchange's Alias rejects are
-stripped) regardless of whether the caller already sanitized it.
+stripped), unless a group with exactly this name already exists.
 
 .PARAMETER DisplayName
 Display name for the group. Defaults to "{Name} - RBAC for APP".
@@ -75,15 +75,14 @@ function New-RBAC4AppUnifiedGroup {
     )
 
     process {
-        # --- Name/Alias must be free of spaces and other characters Exchange's Alias rejects.
-        # Callers such as New-RBAC4AppEntry already pass an already-safe name (sanitizing again is
-        # a no-op then), but a caller invoking this directly may not have - always sanitize.
-        $Name = Format-RBAC4AppSafeName -Value $Name -MaxLength $script:RBAC4AppNameMaxLength.Group
+        # --- Name/Alias of a new group must be free of spaces and other characters Exchange's Alias
+        # rejects, but an existing group with exactly the requested name is used as it is.
+        $Name = (Resolve-RBAC4AppScopeGroupIdentity -AccessGroupType 'M365Group' -Name $Name).Name
 
         if (-not $DisplayName) { $DisplayName = '{0} - RBAC for APP' -f $Name }
 
         Write-Verbose -Message ("Checking Unified Group '{0}'." -f $Name)
-        $existingGroup = Get-UnifiedGroup -Identity $Name -ErrorAction SilentlyContinue
+        $existingGroup = Get-RBAC4AppScopeGroup -AccessGroupType 'M365Group' -Name $Name
         if ($existingGroup) {
             $existingOwner = @($existingGroup.ManagedBy | Where-Object { $_ })
             $metadataPath = $null

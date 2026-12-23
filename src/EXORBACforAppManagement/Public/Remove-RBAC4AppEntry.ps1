@@ -244,7 +244,7 @@ function Remove-RBAC4AppEntry {
             $isMesg = ($ScopeKind -eq 'Group' -and $AccessGroupType -eq 'HybridMailEnabledSecurityGroup')
             if ($ScopeKind -eq 'Group') {
                 if ($PSBoundParameters.ContainsKey('AccessGroupName')) {
-                    $umGroupName = $AccessGroupName
+                    $umGroupName = (Resolve-RBAC4AppScopeGroupIdentity -AccessGroupType $AccessGroupType -Name $AccessGroupName).Name
                 }
                 elseif ($isMesg) {
                     throw "-AccessGroupName is required when -AccessGroupType is HybridMailEnabledSecurityGroup."
@@ -266,11 +266,15 @@ function Remove-RBAC4AppEntry {
                     return
                 }
 
-                $group = switch ($AccessGroupType) {
-                    'CloudMailEnabledSecurityGroup' { Get-DistributionGroup -Identity $umGroupName -ErrorAction SilentlyContinue }
-                    'DistributionList'              { Get-DistributionGroup -Identity $umGroupName -ErrorAction SilentlyContinue }
-                    'HybridMailEnabledSecurityGroup' { Get-Recipient -Identity $umGroupName -ErrorAction SilentlyContinue }
-                    default                    { Get-UnifiedGroup -Identity $umGroupName -ErrorAction SilentlyContinue }
+                # Fail closed: a failed read must not look like "no group", which would skip the
+                # member check below.
+                try { $group = Get-RBAC4AppScopeGroup -AccessGroupType $AccessGroupType -Name $umGroupName }
+                catch {
+                    $result.Reason = "Safety check could not be completed (reading group '$umGroupName' failed); nothing was removed."
+                    $result.Errors += "Failed to read group '$umGroupName': $($_.Exception.Message)"
+                    $result.IsRemoved = $false
+                    Write-Warning -Message $result.Reason
+                    return
                 }
                 $result.ScopeGroupExisted = [bool]$group
             }
@@ -280,7 +284,16 @@ function Remove-RBAC4AppEntry {
             $result.ManagementScopeName = $scopeName
             $scopeObj = $null
             try { $scopeObj = Get-ManagementScope -Identity $scopeName -ErrorAction Stop | Select-Object -First 1 }
-            catch { Write-Verbose -Message "Management scope '$scopeName' not found: $($_.Exception.Message)" }
+            catch {
+                if (-not (Test-RBAC4AppNotFoundError -ErrorRecord $_)) {
+                    $result.Reason = "Safety check could not be completed (reading management scope '$scopeName' failed); nothing was removed."
+                    $result.Errors += "Failed to read management scope '$scopeName': $($_.Exception.Message)"
+                    $result.IsRemoved = $false
+                    Write-Warning -Message $result.Reason
+                    return
+                }
+                Write-Verbose -Message "Management scope '$scopeName' not found: $($_.Exception.Message)"
+            }
             $result.ManagementScopeExisted = [bool]$scopeObj
 
             # --- Assignments bound to the management scope, or (legacy) directly to the scope group.
@@ -333,10 +346,10 @@ function Remove-RBAC4AppEntry {
                 $memberReadAction = if ($isMesg) { 'SilentlyContinue' } else { 'Stop' }
                 try {
                     $links = if ($AccessGroupType -eq 'M365Group') {
-                        @(Get-UnifiedGroupLinks -Identity $umGroupName -LinkType Members -ErrorAction $memberReadAction)
+                        @(Get-UnifiedGroupLinks -Identity $umGroupName -LinkType Members -ResultSize Unlimited -ErrorAction $memberReadAction)
                     }
                     else {
-                        @(Get-DistributionGroupMember -Identity $umGroupName -ErrorAction $memberReadAction)
+                        @(Get-DistributionGroupMember -Identity $umGroupName -ResultSize Unlimited -ErrorAction $memberReadAction)
                     }
                 }
                 catch {

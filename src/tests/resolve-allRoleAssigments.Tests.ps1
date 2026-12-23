@@ -29,7 +29,7 @@
         $global:ReportTestPrincipal
     }
     function global:Get-UnifiedGroup { [CmdletBinding()] param([string]$Identity) }
-    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType) }
+    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType, $ResultSize) }
     function global:Get-DistributionGroup {
         [CmdletBinding()]
         param([string]$Identity)
@@ -37,7 +37,7 @@
             [pscustomobject]@{ RecipientTypeDetails = 'MailUniversalDistributionGroup' }
         }
     }
-    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity) }
+    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity, $ResultSize) }
     function global:Get-ManagementScope { [CmdletBinding()] param([string]$Identity) }
     function global:Get-Recipient {
         [CmdletBinding()]

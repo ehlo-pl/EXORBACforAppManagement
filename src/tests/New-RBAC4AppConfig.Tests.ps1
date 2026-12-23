@@ -670,6 +670,51 @@ Metadata:
             }
         }
 
+        It 'does not carry state file settings over to the next piped application' {
+            Mock -ModuleName EXORBACforAppManagement Get-MgServicePrincipal {
+                if ($Filter -like '*AppOne*') { [pscustomobject]@{ Id = 'sp-1'; AppId = $script:stateAppId; DisplayName = 'AppOne' } }
+                else { [pscustomobject]@{ Id = 'sp-2'; AppId = '99999999-2222-3333-4444-555555555555'; DisplayName = 'AppTwo' } }
+            }
+            $repository = & $script:newRepository "$($script:stateAppId).yaml" $script:stateYaml
+
+            $files = @('AppOne', 'AppTwo', 'AppOne' | New-RBAC4AppConfig -Repository $repository -Format Json -OutputPath $TestDrive -Description 'cli' -Confirm:$false -WarningVariable piped -WarningAction SilentlyContinue)
+
+            $files | Should -HaveCount 3
+            $one, $two, $again = $files | ForEach-Object { Get-Content $_ -Raw | ConvertFrom-Json }
+            foreach ($config in $one, $again) {
+                @($config.Rbac.Roles) | Should -Be @('Application Calendars.Read')
+                $config.RbacScope.AccessGroupName | Should -Be 'Manual-Group'
+            }
+            @($two.Rbac.Roles) | Should -Be @('Application Mail.Send')
+            $two.RbacScope.AccessGroupName | Should -Be 'USRACo1P-AppTwo'
+            $two | ConvertTo-Json -Depth 6 | Should -Not -Match 'state-member|state-owner|Manual-Group|CHG-1|P11111|HeadOffice'
+            $two.Metadata.Description | Should -Be 'cli'
+            @($piped | Where-Object { "$_" -like 'No state file*' }) | Should -HaveCount 1
+        }
+
+        It 'rejects an unknown role from the command line and from the state file' {
+            { New-RBAC4AppConfig -AppId $script:stateAppId -Role 'Mail.Sned' -OutputPath $TestDrive -Confirm:$false } | Should -Throw "*'Mail.Sned'*"
+            $repository = & $script:newRepository "$($script:stateAppId).yaml" $script:stateYaml.Replace('Application Calendars.Read', 'Mail.Sned')
+            { New-RBAC4AppConfig -AppId $script:stateAppId -Repository $repository -OutputPath $TestDrive -Confirm:$false } | Should -Throw "*'Mail.Sned'*"
+        }
+
+        It 'writes a relative -OutputPath below the current location' {
+            $folder = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'here/out') -Force).FullName
+            Push-Location (Split-Path $folder)
+            try { $file = New-RBAC4AppConfig -AppId $script:stateAppId -OutputPath ./out -Confirm:$false }
+            finally { Pop-Location }
+            Split-Path $file | Should -Be $folder
+            Test-Path $file | Should -BeTrue
+        }
+
+        It 'writes nothing for piped applications under -WhatIf' {
+            $repository = & $script:newRepository "$($script:stateAppId).yaml" $script:stateYaml
+            $output = Join-Path $TestDrive 'whatif-pipe'
+            New-Item -ItemType Directory -Path $output | Out-Null
+            'Contoso' | New-RBAC4AppConfig -Repository $repository -OutputPath $output -WhatIf | Should -BeNullOrEmpty
+            Get-ChildItem $output | Should -BeNullOrEmpty
+        }
+
         It 'fills settings missing from the command line from {AppId}<Extension>' -TestCases @(
             @{ Extension = '.yaml' }
             @{ Extension = '.yml' }

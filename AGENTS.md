@@ -42,7 +42,7 @@ Public functions (each in its own file under `src/EXORBACforAppManagement/Public
   `Invoke-RBAC4AppConfig` (per assignment, or `-PerApplication`); never reads EXO. Collects in
   `process`, writes in `end`; `SupportsShouldProcess` (`ConfirmImpact='Low'`), `-PassThru`. Refuses
   guessed data without `-Force`: a `ServicePrincipalIdSource` of `NameHeuristic`, or an unreadable
-  scope group (`ScopeGroupResolved` `$false`), which `-Force` exports as a reference-only
+  scope group or membership (`ScopeGroupResolved` `$false`), which `-Force` exports as a reference-only
   `HybridMailEnabledSecurityGroup` with no members (never a type guessed from the group-name prefix).
   Replaces `Get-RBAC4AppEntry -ExportConfig`.
 - **`New-RBAC4AppUnifiedGroup`** — ensures/creates and configures the scoped Unified Group used
@@ -178,6 +178,13 @@ src/EXORBACforAppManagement/
                                  # Get-RBAC4AppEntry pipeline: Get-RBAC4AppAssignmentSet,
                                  # Get-RBAC4AppServicePrincipalIndex, Resolve-RBAC4AppAssignee,
                                  # Test-RBAC4AppAssigneeMatch, ConvertTo-RBAC4AppEntryRow,
+                                 # Test-RBAC4AppAssignmentOwner, Assert-RBAC4AppNoNameCollision,
+                                 # Add-RBAC4AppScopeGroupMember (New-/Set-/Invoke- safety),
+                                 # Get-RBAC4AppScopeGroup + Test-RBAC4AppNotFoundError (fail-closed read),
+                                 # Resolve-RBAC4AppScopeGroupIdentity (explicit vs sanitized name),
+                                 # Resolve-RBAC4AppRoleList (throws on unknown roles),
+                                 # Update-RBAC4AppRoleAssignmentScope (recreate with restore),
+                                 # Export-RBAC4AppSummary (-SummaryPath),
                                  # ConvertTo-RBAC4AppApplicationRow,
                                  # ConvertTo-RBAC4AppConfigFromEntry, Write-RBAC4AppConfigFile,
                                  # ConvertTo-RBAC4AppM365Dsc (+ ConvertTo-RBAC4AppDscLiteral; -Format M365DSC)
@@ -197,7 +204,7 @@ Build artifacts (`output/`, `testResults.xml`) are git-ignored.
 ## Releasing
 
 Bump `ModuleVersion` in the manifest and add a `docs/CHANGELOG.md` entry, then push a matching `v*` tag
-to `main` (e.g. `git tag v0.2.0; git push origin v0.2.0`). `release.yml` builds/tests the module,
+to `main` (e.g. `git tag v0.2.0; git push origin v0.2.0`). `release.yml` fails when the tag is not `v<ModuleVersion>`, builds/tests the module,
 packages `output/<version>/EXORBACforAppManagement` into a zip, and creates the GitHub release with generated notes.
 
 ## Running / developing
@@ -259,6 +266,9 @@ Always validate mutating changes with `-WhatIf` first. `New-RBAC4AppEntry`
 - **Test** runs the Pester suite and writes `testResults.xml` (NUnit) for the CI artifact.
 - **Build** copies the module to `output/<version>/EXORBACforAppManagement` and validates the manifest.
 
+CI also runs `src/utils/Test-WindowsPowerShell.ps1` in Windows PowerShell 5.1, the manifest's minimum: an
+import and config round trip with stub cmdlets (the Pester suite needs PowerShell 7).
+
 ### Test approach
 
 Tests are Pester v5. Helper tests use `InModuleScope EXORBACforAppManagement` to reach the Private
@@ -296,12 +306,24 @@ main `BeforeEach` fixture.
   (delegated to `New-RBAC4AppManagementScope`) → one `New-ManagementRoleAssignment` per role bound
   directly to the group via `-RecipientGroupScope` (default) or to the scope via `-CustomResourceScope`.
   The group steps run only for `-ScopeKind Group`. The scope group name is
-  `"{GroupPrefix}-{SP.DisplayName}"` sanitized by the private `Get-RBAC4AppScopeGroupName` (via `Format-RBAC4AppSafeName`). Output is one `[pscustomobject]` summary, also exported to
-  `$env:TEMP\<name>_<timestamp>_<8 hex>.clixml` (an export failure is a summary warning); per-item errors are surfaced in `Errors`, not thrown. The
+  `"{GroupPrefix}-{SP.DisplayName}"` sanitized by the private `Get-RBAC4AppScopeGroupName` (via `Format-RBAC4AppSafeName`). Output is one `[pscustomobject]` summary, saved to a
+  `.clixml` file only with `-SummaryPath <folder>` (private `Export-RBAC4AppSummary`, shared with
+  `Invoke-RBAC4AppConfig`; an export failure is a summary warning); per-item errors are surfaced in `Errors`, not thrown. The
   summary reports the owner as `OwnerRequested`/`OwnerAdded` (read from the
   scope group result) alongside `MembersRequested`/`MembersAdded`. The orchestrator
   captures the delegated functions' warnings via `-WarningVariable` to keep the summary `Warnings`
   (e.g. the group "already exists" note).
+
+- **Disabled assignments** (`Enabled` `$false`) are access someone switched off: never re-enable,
+  re-scope or recreate one, and never report it as valid. `Export-RBAC4AppConfig` needs `-Force` for
+  them, because a config cannot express the state.
+
+- **Name collisions:** generated names are sanitized and truncated, so two apps can derive the same
+  ones. `New-`/`Set-RBAC4AppEntry` and `Invoke-RBAC4AppConfig` call the private
+  `Assert-RBAC4AppNoNameCollision` before their first change; it throws when a generated assignment,
+  group or management scope name is used by another (or an unidentifiable) assignee. Explicit names may
+  be shared. Ownership is always `Test-RBAC4AppAssignmentOwner`, never a name substring - test mocks of
+  `Get-ManagementRoleAssignment` therefore need a `RoleAssigneeName`.
 
 - **Config files are sparse:** the private `ConvertTo-RBAC4AppConfig` (every config writer goes
   through it) writes only used, non-empty, non-default entries - except `Metadata`, which is always
@@ -338,7 +360,7 @@ main `BeforeEach` fixture.
   private `Get-RBAC4AppManagementScopeName`, max 64 chars). The private
   `ConvertTo-RBAC4AppRecipientFilter` builds the filter, `ConvertFrom-RBAC4AppRecipientFilter`
   parses it back into a kind (used by `Get-`), `Test-RBAC4AppRecipientFilterEqual` compares filters
-  loosely (case/whitespace/parentheses), and `Get-RBAC4AppAssignmentScopeState` classifies an
+  by structure (ignores case, whitespace outside quotes and redundant parentheses; anything else differs), and `Get-RBAC4AppAssignmentScopeState` classifies an
   existing assignment as `Target`, `LegacyGroup` (bound to a group via `RecipientWriteScope=Group`),
   or `Other`. Under `-AssignmentScope ManagementScope`, `New-RBAC4AppEntry`/`Invoke-RBAC4AppConfig` warn on
   `LegacyGroup` and leave it; `Set-RBAC4AppEntry` re-binds it (in either direction, per
@@ -461,7 +483,8 @@ main `BeforeEach` fixture.
      `Get-ServicePrincipal`/`Get-ManagementRoleAssignment` reads, whose output feeds exported configs)
      uses `-ErrorAction Stop`; never
      let `SilentlyContinue` turn a read failure into "nothing found". Note: EXO
-     `Get-ManagementRoleAssignment` and `Get-ServicePrincipal` have no `-ResultSize` parameter.
+     `Get-ManagementRoleAssignment` and `Get-ServicePrincipal` have no `-ResultSize` parameter. Read a
+     scope group with `Get-RBAC4AppScopeGroup`: only a recognized "not found" error means it is absent.
 
 - Pure PowerShell; depends on the Microsoft.Graph and ExchangeOnlineManagement modules being
   installed and connected at runtime (documented, not declared as `RequiredModules`).

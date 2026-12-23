@@ -64,14 +64,15 @@ $Apps = Get-MgApplication -All -Property Id, AppId, DisplayName
 
 # Permissions that allow tenant-wide mailbox/calendar access if unscoped
 $ExchangeRelevantPermissions = @(
-    "Mail.Read", "Mail.ReadWrite", "Mail.Send", "Mail.ReadBasic.All",
+    "Mail.Read", "Mail.ReadWrite", "Mail.Send", "Mail.ReadBasic", "Mail.ReadBasic.All",
+    "MailboxSettings.Read", "MailboxSettings.ReadWrite",
     "Calendars.Read", "Calendars.ReadWrite",
     "Contacts.Read", "Contacts.ReadWrite",
     "full_access_as_app"
 )
 
 # Known Resource App IDs for Graph and Exchange Online
-$GraphAppId = "00000003-0000-0000-c000-000000000001"
+$GraphAppId = "00000003-0000-0000-c000-000000000000"
 $ExoAppId   = "00000002-0000-0ff1-ce00-000000000000"
 
 # ==============================================================================

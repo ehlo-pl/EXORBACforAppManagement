@@ -34,26 +34,26 @@ reading" means the conclusion comes from the code alone.
 
 ## Summary
 
-| # | Severity | Finding | Evidence |
-| --- | --- | --- | --- |
-| 1 | Critical | Two apps with similar names share a group and role assignment | Reproduced |
-| 2 | Critical | `New-RBAC4AppConfig -Repository` leaks one app's settings into the next | Reproduced |
-| 3 | High | A changed management scope filter can be treated as unchanged | Reproduced |
-| 4 | High | Adding an existing member aborts provisioning, including the default path | Reproduced |
-| 5 | High | The permission audit script uses the wrong Microsoft Graph AppId | By reading |
-| 6 | High | A deleted scope group can resolve to a different group | Reproduced |
-| 7 | High | Failed or truncated member reads look like complete ones | Reproduced (failed read) |
-| 8 | High | `-FailOnError` is ignored for config files holding several configs | Reproduced |
-| 9 | High | Disabled assignments are exported as enabled and validated as healthy | Reproduced |
-| 10 | Medium | `Remove-RBAC4AppEntry` skips its member check when the group read fails | Reproduced |
-| 11 | Medium | Explicit group names with spaces, dots or underscores break | Reproduced |
-| 12 | Medium | Hand-written YAML is misread without an error | Reproduced |
-| 13 | Medium | A mistyped role is found only after changes are made | Reproduced |
-| 14 | Medium | `Set-RBAC4AppEntry` deletes an assignment after any update failure | By reading |
-| 15 | Medium | Relative output paths can write to the wrong folder | Reproduced |
-| 16 | Medium | A release tag is not checked against the module version | By reading |
-| 17 | Low | `-WhatIf` reports members as added | Reproduced |
-| 18 | Low | Smaller issues | By reading |
+| # | Severity | Finding | Evidence | Status |
+| --- | --- | --- | --- | --- |
+| 1 | Critical | Two apps with similar names share a group and role assignment | Reproduced | Fixed on `b0.8.35` |
+| 2 | Critical | `New-RBAC4AppConfig -Repository` leaks one app's settings into the next | Reproduced | Fixed on `b0.8.35` |
+| 3 | High | A changed management scope filter can be treated as unchanged | Reproduced | Fixed on `b0.8.35` |
+| 4 | High | Adding an existing member aborts provisioning, including the default path | Reproduced | Fixed on `b0.8.35` |
+| 5 | High | The permission audit script uses the wrong Microsoft Graph AppId | By reading | Fixed on `b0.8.35` |
+| 6 | High | A deleted scope group can resolve to a different group | Reproduced | Fixed on `b0.8.35` |
+| 7 | High | Failed or truncated member reads look like complete ones | Reproduced (failed read) | Fixed on `b0.8.35` |
+| 8 | High | `-FailOnError` is ignored for config files holding several configs | Reproduced | Fixed on `b0.8.35` |
+| 9 | High | Disabled assignments are exported as enabled and validated as healthy | Reproduced | Fixed on `b0.8.35` |
+| 10 | Medium | `Remove-RBAC4AppEntry` skips its member check when the group read fails | Reproduced | Fixed on `b0.8.35` |
+| 11 | Medium | Explicit group names with spaces, dots or underscores break | Reproduced | Fixed on `b0.8.35` |
+| 12 | Medium | Hand-written YAML is misread without an error | Reproduced | Fixed on `b0.8.35` |
+| 13 | Medium | A mistyped role is found only after changes are made | Reproduced | Fixed on `b0.8.35` |
+| 14 | Medium | `Set-RBAC4AppEntry` deletes an assignment after any update failure | By reading | Fixed on `b0.8.35` |
+| 15 | Medium | Relative output paths can write to the wrong folder | Reproduced | Fixed on `b0.8.35` |
+| 16 | Medium | A release tag is not checked against the module version | By reading | Fixed on `b0.8.35` |
+| 17 | Low | `-WhatIf` reports members as added | Reproduced | Fixed on `b0.8.35` |
+| 18 | Low | Smaller issues | By reading | Fixed on `b0.8.35` |
 
 ## Critical
 
@@ -143,8 +143,8 @@ is ever recognised as mailbox-related, so an app with unrestricted `Mail.ReadWri
 permissions".
 
 **Fix:** correct the id and add a test. The permission list also lacks `Mail.ReadBasic` and
-`MailboxSettings.*`. The script checks only Application Access Policies, so apps already scoped by
-RBAC would appear as high risk. Treat earlier reports from this script as unreliable.
+`MailboxSettings.*`. The script checks only Application Access Policies. An app scoped by RBAC
+that still holds the Entra permission is correctly shown as high risk, because the two grants add up. Treat earlier reports from this script as unreliable.
 
 ### 6. A deleted scope group can resolve to a different group
 

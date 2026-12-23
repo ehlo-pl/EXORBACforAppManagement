@@ -17,9 +17,9 @@ BeforeAll {
     function global:Get-ServicePrincipal { }
     function global:Get-Recipient { param($Identity, $RecipientPreviewFilter, $ResultSize) }
     function global:New-ManagementRoleAssignment { param($App, $Role, $CustomResourceScope, $RecipientGroupScope, $Name) }
-    function global:Get-ManagementRoleAssignment { }
+    function global:Get-ManagementRoleAssignment { param($Identity, $Role) }
     function global:Get-DistributionGroupMember { }
-    function global:Add-DistributionGroupMember { }
+    function global:Add-DistributionGroupMember { param($Identity, $Member, [switch]$BypassSecurityGroupManagerCheck) }
     function global:Get-DistributionGroup { }
     function global:Get-ManagementScope { param($Identity) }
     function global:New-ManagementScope { param($Name, $RecipientRestrictionFilter) }
@@ -177,7 +177,7 @@ Describe 'New-RBAC4AppEntry -WhatIf' {
 
     It 'skips creating a role assignment that already exists and is scoped to the target management scope' {
         Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment {
-            [pscustomobject]@{ Name = 'AppMailSend-Contoso'; Role = 'Application Mail.Send'; RecipientWriteScope = 'CustomRecipientScope'; CustomRecipientWriteScope = $null; CustomResourceScope = 'MSRAo1P-Contoso' }
+            [pscustomobject]@{ Name = 'AppMailSend-Contoso'; Role = 'Application Mail.Send'; RoleAssigneeName = '22222222-2222-2222-2222-222222222222'; RecipientWriteScope = 'CustomRecipientScope'; CustomRecipientWriteScope = $null; CustomResourceScope = 'MSRAo1P-Contoso' }
         }
 
         $r = New-RBAC4AppEntry -AssignmentScope ManagementScope -RegisteredAppName 'Contoso' -AccessGroupType M365Group -GroupPrefix 'Um365RAo1' -Role 'Mail.Send' -Confirm:$false
@@ -189,7 +189,7 @@ Describe 'New-RBAC4AppEntry -WhatIf' {
 
     It 'warns and suggests Set-RBAC4AppEntry when an assignment is still scoped directly to the group (legacy)' {
         Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment {
-            [pscustomobject]@{ Name = 'AppMailSend-Contoso'; Role = 'Application Mail.Send'; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'Um365RAo1-Contoso_20d5848c-4d61-4b82-a44f-205adc37321f' }
+            [pscustomobject]@{ Name = 'AppMailSend-Contoso'; Role = 'Application Mail.Send'; RoleAssigneeName = '22222222-2222-2222-2222-222222222222'; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'Um365RAo1-Contoso_20d5848c-4d61-4b82-a44f-205adc37321f' }
         }
 
         $r = New-RBAC4AppEntry -AssignmentScope ManagementScope -RegisteredAppName 'Contoso' -AccessGroupType M365Group -GroupPrefix 'Um365RAo1' -Role 'Mail.Send' -Confirm:$false
@@ -202,7 +202,7 @@ Describe 'New-RBAC4AppEntry -WhatIf' {
 
     It 'warns instead of erroring when a same-named assignment exists but is scoped elsewhere' {
         Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment {
-            [pscustomobject]@{ Name = 'AppMailSend-Contoso'; Role = 'Application Mail.Send'; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'SomeOtherGroup_20d5848c-4d61-4b82-a44f-205adc37321f' }
+            [pscustomobject]@{ Name = 'AppMailSend-Contoso'; Role = 'Application Mail.Send'; RoleAssigneeName = '22222222-2222-2222-2222-222222222222'; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'SomeOtherGroup_20d5848c-4d61-4b82-a44f-205adc37321f' }
         }
 
         $r = New-RBAC4AppEntry -AssignmentScope ManagementScope -RegisteredAppName 'Contoso' -AccessGroupType M365Group -GroupPrefix 'Um365RAo1' -Role 'Mail.Send' -Confirm:$false
@@ -218,6 +218,7 @@ Describe 'New-RBAC4AppEntry -WhatIf' {
             [pscustomobject]@{
                 Name                      = 'AppMailSend-Contoso'
                 Role                      = 'Application Calendars.Read'
+                RoleAssigneeName          = '22222222-2222-2222-2222-222222222222'
                 RecipientWriteScope       = 'Group'
                 CustomRecipientWriteScope = $null
                 CustomResourceScope       = 'Um365RAo1-Contoso_20d5848c-4d61-4b82-a44f-205adc37321f'
@@ -334,7 +335,7 @@ Describe 'New-RBAC4AppEntry management scope' {
     It 'emits one result with a warning when the summary export fails after provisioning' {
         Mock -ModuleName EXORBACforAppManagement Export-Clixml { throw 'file in use' }
 
-        $r = @(New-RBAC4AppEntry -RegisteredAppName 'Contoso' -Role 'Mail.Send' -Confirm:$false)
+        $r = @(New-RBAC4AppEntry -RegisteredAppName 'Contoso' -Role 'Mail.Send' -SummaryPath $TestDrive -Confirm:$false)
 
         $r.Count | Should -Be 1
         $r[0].Errors | Should -BeNullOrEmpty
@@ -597,5 +598,151 @@ Describe 'New-RBAC4AppEntry scope group send restriction (CloudMailEnabledSecuri
         ($r.Warnings -join ';') | Should -Match "Scope group 'USRACo1P-Contoso' has no send restriction"
         Should -Invoke -ModuleName EXORBACforAppManagement -CommandName New-DistributionGroup -Times 0
         Should -Invoke -ModuleName EXORBACforAppManagement -CommandName Set-DistributionGroup -Times 0
+    }
+}
+
+Describe 'New-RBAC4AppEntry name collisions and existing members' {
+    BeforeEach {
+        # App A ("Mail App") is provisioned; app B ("Mail.App") derives the same names.
+        $script:appA = [pscustomobject]@{ DisplayName = 'Mail App_SP'; AppId = 'aaaaaaaa-1111-1111-1111-111111111111'; ObjectId = 'aaaaaaaa-2222-2222-2222-222222222222' }
+        $script:appB = [pscustomobject]@{ DisplayName = 'Mail.App_SP'; AppId = 'bbbbbbbb-1111-1111-1111-111111111111'; ObjectId = 'bbbbbbbb-2222-2222-2222-222222222222' }
+        $script:assignmentA = [pscustomobject]@{ Name = 'AppMailSend-MailApp'; Role = 'Application Mail.Send'; RoleAssigneeType = 'ServicePrincipal'; RoleAssigneeName = $script:appA.ObjectId; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'USRACo1P-MailApp_20d5848c-4d61-4b82-a44f-205adc37321f' }
+        $script:memberLinks = @()
+
+        Mock -ModuleName EXORBACforAppManagement Get-ConnectionInformation { [pscustomobject]@{ TenantId = 'tenant-1'; UserPrincipalName = 'admin@contoso.com' } }
+        Mock -ModuleName EXORBACforAppManagement Get-ServicePrincipal { @($script:appA, $script:appB) }
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { if (-not $Identity -or $Identity -eq $script:assignmentA.Name) { $script:assignmentA } }
+        Mock -ModuleName EXORBACforAppManagement New-RBAC4AppScopeGroup { [pscustomobject]@{ OwnerRequested = @('o'); OwnerAdded = @('o'); AlreadyExisted = $true; Group = [pscustomobject]@{ DistinguishedName = 'CN=g' } } }
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroupMember { $script:memberLinks }
+        Mock -ModuleName EXORBACforAppManagement Get-UnifiedGroupLinks { $script:memberLinks }
+        Mock -ModuleName EXORBACforAppManagement Get-Recipient { [pscustomobject]@{ Name = ([string]$Identity -replace '@.*', ''); PrimarySmtpAddress = $Identity } }
+        Mock -ModuleName EXORBACforAppManagement Register-EXOServicePrincipal { }
+        Mock -ModuleName EXORBACforAppManagement Add-DistributionGroupMember { }
+        Mock -ModuleName EXORBACforAppManagement Add-UnifiedGroupLinks { }
+        Mock -ModuleName EXORBACforAppManagement New-ManagementRoleAssignment { [pscustomobject]@{ Name = $Name } }
+        Mock -ModuleName EXORBACforAppManagement Export-Clixml { }
+    }
+
+    It 'stops before any change when the generated names belong to another application (<Role>)' -ForEach @(
+        @{ Role = 'Mail.Send' }       # same role assignment name
+        @{ Role = 'Calendars.Read' }  # different assignment name, same scope group
+    ) {
+        $r = New-RBAC4AppEntry -AppId $script:appB.AppId -Role $Role -Members 'ceo@contoso.com' -Confirm:$false
+        $r.Errors -join ';' | Should -Match 'Name collision'
+        $r.RoleAssignments | Should -BeNullOrEmpty
+        $r.MembersAdded | Should -BeNullOrEmpty
+        Should -Invoke -ModuleName EXORBACforAppManagement New-RBAC4AppScopeGroup -Times 0 -Exactly
+        Should -Invoke -ModuleName EXORBACforAppManagement Add-DistributionGroupMember -Times 0 -Exactly
+        Should -Invoke -ModuleName EXORBACforAppManagement New-ManagementRoleAssignment -Times 0 -Exactly
+    }
+
+    It 'stops when the generated management scope belongs to another application' {
+        $script:assignmentA.Name = 'Other'
+        $script:assignmentA.RecipientWriteScope = 'CustomRecipientScope'
+        $script:assignmentA.CustomResourceScope = 'MSRAo1P-MailApp'
+        $r = New-RBAC4AppEntry -AppId $script:appB.AppId -ScopeKind Tag -Confirm:$false
+        $r.Errors -join ';' | Should -Match "Name collision.*management scope 'MSRAo1P-MailApp'"
+    }
+
+    It 'still lets the owning application re-run' {
+        $r = New-RBAC4AppEntry -AppId $script:appA.AppId -Members 'u1@contoso.com' -Confirm:$false
+        $r.Errors | Should -BeNullOrEmpty
+        $r.MembersAdded | Should -Be @('u1@contoso.com')
+        $r.RoleAssignments | Should -HaveCount 1
+    }
+
+    It 'reports no member as added under -WhatIf' {
+        $r = New-RBAC4AppEntry -AppId $script:appA.AppId -Members 'new@contoso.com' -WhatIf
+        $r.Errors | Should -BeNullOrEmpty
+        $r.MembersRequested | Should -Contain 'new@contoso.com'
+        $r.MembersAdded | Should -BeNullOrEmpty
+        $r.MembersFinal | Should -Not -Contain 'new@contoso.com'
+    }
+
+    It 'saves the summary only with -SummaryPath' {
+        Mock -ModuleName EXORBACforAppManagement Export-RBAC4AppSummary { }
+        $null = New-RBAC4AppEntry -AppId $script:appA.AppId -Confirm:$false
+        Should -Invoke -ModuleName EXORBACforAppManagement Export-RBAC4AppSummary -Times 0 -Exactly
+        Should -Invoke -ModuleName EXORBACforAppManagement Export-Clixml -Times 0 -Exactly
+        $null = New-RBAC4AppEntry -AppId $script:appA.AppId -SummaryPath $TestDrive -Confirm:$false
+        Should -Invoke -ModuleName EXORBACforAppManagement Export-RBAC4AppSummary -Times 1 -Exactly
+    }
+
+    It 'rejects an unknown role before any change' {
+        { New-RBAC4AppEntry -AppId $script:appA.AppId -Role 'Mail.Send', 'Mail.Sned', 'Mail.Read' -Confirm:$false } | Should -Throw "*Unknown application role(s): 'Mail.Sned'*"
+        Should -Invoke -ModuleName EXORBACforAppManagement New-RBAC4AppScopeGroup -Times 0 -Exactly
+    }
+
+    It 'uses one group name throughout for -AccessGroupName "My Scope_Group" (exists as "<Existing>")' -ForEach @(
+        @{ Existing = ''; Expected = 'MyScopeGroup' }
+        @{ Existing = 'MyScopeGroup'; Expected = 'MyScopeGroup' }
+        @{ Existing = 'My Scope_Group'; Expected = 'My Scope_Group' }
+    ) {
+        $script:existing = $Existing
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { }
+        Mock -ModuleName EXORBACforAppManagement Get-RBAC4AppScopeGroup { if ($Name -eq $script:existing) { [pscustomobject]@{ Name = $Name } } }
+        $r = New-RBAC4AppEntry -AppId $script:appA.AppId -AccessGroupName 'My Scope_Group' -Members 'u1@contoso.com' -Confirm:$false
+        $r.Errors | Should -BeNullOrEmpty
+        $r.ScopeGroupName | Should -Be $Expected
+        Should -Invoke -ModuleName EXORBACforAppManagement New-RBAC4AppScopeGroup -Times 1 -Exactly -ParameterFilter { $Name -eq $Expected }
+        Should -Invoke -ModuleName EXORBACforAppManagement Add-DistributionGroupMember -Times 1 -Exactly -ParameterFilter { $Identity -eq $Expected }
+        Should -Invoke -ModuleName EXORBACforAppManagement New-ManagementRoleAssignment -Times 1 -Exactly -ParameterFilter { $RecipientGroupScope -eq $Expected }
+    }
+
+    It "does not fall back to another application's group when a name is sanitized" {
+        Mock -ModuleName EXORBACforAppManagement Get-RBAC4AppScopeGroup { }
+        $r = New-RBAC4AppEntry -AppId $script:appB.AppId -Role 'Calendars.Read' -AccessGroupName 'USRACo1P-Mail App' -Confirm:$false
+        $r.Errors -join ';' | Should -Match 'Name collision'
+    }
+
+    It 'warns when the existing assignment is disabled' {
+        $script:assignmentA | Add-Member -NotePropertyName Enabled -NotePropertyValue $false
+        $r = New-RBAC4AppEntry -AppId $script:appA.AppId -Confirm:$false -WarningAction SilentlyContinue
+        $r.Warnings -join ';' | Should -Match "'AppMailSend-MailApp' is disabled"
+    }
+
+    It 'allows an explicitly named group that another application uses' {
+        $r = New-RBAC4AppEntry -AppId $script:appB.AppId -Role 'Calendars.Read' -AccessGroupName 'USRACo1P-MailApp' -Members 'u1@contoso.com' -Confirm:$false
+        $r.Errors | Should -BeNullOrEmpty
+        Should -Invoke -ModuleName EXORBACforAppManagement New-ManagementRoleAssignment -Times 1 -Exactly
+    }
+
+    It 'changes nothing when role assignments cannot be read' {
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { throw 'throttled' }
+        $r = New-RBAC4AppEntry -AppId $script:appA.AppId -Confirm:$false
+        $r.Errors -join ';' | Should -Match 'throttled'
+        Should -Invoke -ModuleName EXORBACforAppManagement New-RBAC4AppScopeGroup -Times 0 -Exactly
+    }
+
+    It 'skips members already in the group and still adds the others' {
+        $script:memberLinks = @([pscustomobject]@{ Name = 'u1'; PrimarySmtpAddress = 'u1@contoso.com' })
+        $r = New-RBAC4AppEntry -AppId $script:appA.AppId -Members 'u1@contoso.com', 'u2@contoso.com' -Confirm:$false
+        $r.Errors | Should -BeNullOrEmpty
+        $r.MembersAlreadyPresent | Should -Be @('u1@contoso.com')
+        $r.MembersAdded | Should -Be @('u2@contoso.com')
+        Should -Invoke -ModuleName EXORBACforAppManagement Add-DistributionGroupMember -Times 1 -Exactly
+    }
+
+    It 'does not treat an "already a member" error as a failure (<Type>)' -ForEach @(
+        @{ Type = 'CloudMailEnabledSecurityGroup' }
+        @{ Type = 'M365Group' }
+    ) {
+        # The membership read can lag behind a group that was just created with its bootstrap member.
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { }
+        Mock -ModuleName EXORBACforAppManagement Add-DistributionGroupMember { throw 'The recipient "GraphAPI-Dummy" is already a member of the group.' }
+        Mock -ModuleName EXORBACforAppManagement Add-UnifiedGroupLinks { throw 'The recipient "GraphAPI-Dummy" is already a member of the group.' }
+        $r = New-RBAC4AppEntry -AppId $script:appA.AppId -AccessGroupType $Type -Confirm:$false
+        $r.Errors | Should -BeNullOrEmpty
+        $r.MembersAlreadyPresent | Should -Be @('GraphAPI-Dummy')
+        Should -Invoke -ModuleName EXORBACforAppManagement New-ManagementRoleAssignment -Times 1 -Exactly
+    }
+
+    It 'records a failed member and carries on with the rest' {
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { }
+        Mock -ModuleName EXORBACforAppManagement Add-DistributionGroupMember { throw 'access denied' } -ParameterFilter { $Member -eq 'bad@contoso.com' }
+        $r = New-RBAC4AppEntry -AppId $script:appA.AppId -Members 'bad@contoso.com', 'u2@contoso.com' -Confirm:$false
+        $r.Errors -join ';' | Should -Match "Failed to add member 'bad@contoso.com'.*access denied"
+        $r.MembersAdded | Should -Be @('u2@contoso.com')
+        Should -Invoke -ModuleName EXORBACforAppManagement New-ManagementRoleAssignment -Times 1 -Exactly
     }
 }

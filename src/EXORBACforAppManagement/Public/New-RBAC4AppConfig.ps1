@@ -337,6 +337,18 @@ function New-RBAC4AppConfig {
     )
 
     process {
+        # State file values are written into this function's parameter variables, and PowerShell does
+        # not reset those between pipeline items. A nested call per item gives each application its own
+        # variables, so one application's settings never reach the next one's config.
+        if ($Repository -and $MyInvocation.ExpectingInput) {
+            $itemParameters = @{}
+            foreach ($name in $PSBoundParameters.Keys) { $itemParameters[$name] = $PSBoundParameters[$name] }
+            # Already applied by this outer call, whose streams the nested output flows through.
+            foreach ($name in 'OutVariable', 'WarningVariable', 'ErrorVariable', 'InformationVariable', 'PipelineVariable', 'OutBuffer') { $itemParameters.Remove($name) }
+            & $MyInvocation.MyCommand @itemParameters
+            return
+        }
+
         if ($PSBoundParameters.ContainsKey('DscAuthentication') -and $Format -ne 'M365DSC') {
             throw '-DscAuthentication can only be used with -Format M365DSC.'
         }
@@ -366,6 +378,7 @@ function New-RBAC4AppConfig {
             if ($SeparateScopePerRole -and $ScopeKind -ne 'Group') {
                 throw '-SeparateScopePerRole can only be used with -ScopeKind Group.'
             }
+            $null = Resolve-RBAC4AppRoleList -Role $Role   # throws on an unknown role
             if ($PCode) { $PCode = $PCode.ToUpperInvariant() }
             if ($NetworkAccessLocation) {
                 $validLocations = Get-RBAC4AppLocationList
@@ -404,7 +417,9 @@ function New-RBAC4AppConfig {
         }
         if (-not $Repository) { . $validateSettings }
 
+        # .NET file calls resolve relative paths against the process folder, not the current location.
         if (-not $OutputPath) { $OutputPath = (Get-Location).Path }
+        $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath)
 
         # --- Resolve service principal via Microsoft Graph
         $sp = $null
@@ -510,8 +525,7 @@ function New-RBAC4AppConfig {
         $tenantId = ''
         try { $tenantId = (Get-MgContext -ErrorAction Stop).TenantId } catch { Write-Verbose "TenantId unavailable: $($_.Exception.Message)" }
 
-        # --- Normalise roles
-        $normalizedRoles = @(foreach ($r in @($Role)) { ConvertTo-RBAC4AppRoleName -Role $r })
+        $normalizedRoles = @(Resolve-RBAC4AppRoleList -Role $Role)
 
         # --- Build config object
         $accessGroupNameValue = if ($AccessGroupName) {

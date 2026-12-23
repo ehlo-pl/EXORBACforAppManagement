@@ -38,6 +38,8 @@
     "OperatorUsername": "<masked>",
     "OperatorMachineName": "<masked>",
     "CollectedErrors": [],
-    "CollectedWarnings": []
+    "CollectedWarnings": [
+      "Role assignment 'AppMailR-Contoso' is disabled in Exchange Online, but a config cannot express that: applying this one where the assignment does not exist grants the access."
+    ]
   }
 }

@@ -11,12 +11,12 @@ BeforeAll {
     function global:Get-ServicePrincipal { [CmdletBinding()] param([string]$Identity) }
     function global:Get-UnifiedGroup { [CmdletBinding()] param([string]$Identity) }
     function global:Get-ManagementRoleAssignment { [CmdletBinding()] param([string]$Role, [string]$Identity) }
-    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType) }
+    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType, $ResultSize) }
     function global:Remove-ManagementRoleAssignment { [CmdletBinding(SupportsShouldProcess)] param([string]$Identity) }
     function global:Remove-UnifiedGroup { [CmdletBinding(SupportsShouldProcess)] param([string]$Identity) }
     function global:Get-Recipient { [CmdletBinding()] param([string]$Identity) }
     function global:Get-DistributionGroup { [CmdletBinding()] param([string]$Identity) }
-    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity) }
+    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity, $ResultSize) }
     function global:Remove-DistributionGroup { [CmdletBinding(SupportsShouldProcess)] param([string]$Identity, [switch]$BypassSecurityGroupManagerCheck) }
     function global:Get-ManagementScope { [CmdletBinding()] param([string]$Identity) }
     function global:Remove-ManagementScope { [CmdletBinding(SupportsShouldProcess)] param([string]$Identity) }
@@ -504,5 +504,46 @@ Describe 'Remove-RBAC4AppEntry validation and failure paths' {
 
         $r.IsRemoved | Should -BeTrue
         @($errs | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -like 'RBAC4AppOperationFailed*' }) | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Remove-RBAC4AppEntry failed safety reads' {
+    BeforeEach {
+        Mock -ModuleName EXORBACforAppManagement Get-ConnectionInformation { [pscustomobject]@{ TenantId = 'tenant-1' } }
+        Mock -ModuleName EXORBACforAppManagement Get-ServicePrincipal { @($script:ExoSp) }
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { [pscustomobject]@{ Name = 'AppMailSend-Contoso'; Role = 'Application Mail.Send'; RoleAssigneeName = $script:ExoSp.ObjectId; RecipientWriteScope = 'Group'; CustomResourceScope = 'MyScopeGroup_20d5848c-4d61-4b82-a44f-205adc37321f' } }
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroup { if ($Identity -ne 'MyScopeGroup') { throw "object '$Identity' couldn't be found on 'DC01'." } [pscustomobject]@{ Name = $Identity } }
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroupMember { }
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementScope { throw "couldn't be found" }
+        Mock -ModuleName EXORBACforAppManagement Remove-ManagementRoleAssignment { }
+        Mock -ModuleName EXORBACforAppManagement Remove-ManagementScope { }
+        Mock -ModuleName EXORBACforAppManagement Remove-DistributionGroup { }
+        $script:remove = @{ RegisteredAppName = 'Contoso'; AccessGroupType = 'CloudMailEnabledSecurityGroup'; AccessGroupName = 'MyScopeGroup'; Confirm = $false; WarningAction = 'SilentlyContinue' }
+    }
+
+    It 'removes nothing when reading the <What> fails' -ForEach @(@{ What = 'group' }, @{ What = 'management scope' }) {
+        if ($What -eq 'group') { Mock -ModuleName EXORBACforAppManagement Get-DistributionGroup { throw 'throttled' } }
+        else { Mock -ModuleName EXORBACforAppManagement Get-ManagementScope { throw 'throttled' } }
+        $r = Remove-RBAC4AppEntry @script:remove
+        $r.IsRemoved | Should -BeFalse
+        $r.Reason | Should -Match 'Safety check could not be completed'
+        $r.Errors -join ';' | Should -Match 'throttled'
+        Should -Invoke -ModuleName EXORBACforAppManagement Remove-ManagementRoleAssignment -Times 0 -Exactly
+        Should -Invoke -ModuleName EXORBACforAppManagement Remove-DistributionGroup -Times 0 -Exactly
+    }
+
+    It 'removes nothing when the pre-0.9.0 list cannot be read' {
+        Mock -ModuleName EXORBACforAppManagement Get-DistributionGroup { throw 'throttled' }
+        $r = Remove-RBAC4AppEntry -RegisteredAppName 'Contoso' -Confirm:$false
+        $r.Errors -join ';' | Should -Match 'throttled'
+        Should -Invoke -ModuleName EXORBACforAppManagement Remove-ManagementRoleAssignment -Times 0 -Exactly
+    }
+
+    It 'finds the group this module created for a name with spaces and underscores' {
+        $script:remove.AccessGroupName = 'My Scope_Group'
+        $r = Remove-RBAC4AppEntry @script:remove
+        $r.ScopeGroupName | Should -Be 'MyScopeGroup'
+        $r.IsRemoved | Should -BeTrue
+        Should -Invoke -ModuleName EXORBACforAppManagement Remove-DistributionGroup -Times 1 -Exactly -ParameterFilter { $Identity -eq 'MyScopeGroup' }
     }
 }

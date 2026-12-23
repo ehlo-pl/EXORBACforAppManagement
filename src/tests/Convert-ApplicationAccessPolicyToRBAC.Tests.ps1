@@ -7,7 +7,7 @@ BeforeAll {
     # it filters on so Mock -ModuleName can bind and intercept them.
     function global:Get-ApplicationAccessPolicy { [CmdletBinding()] param([string]$AppId) }
     function global:Get-MgServicePrincipal { [CmdletBinding()] param([string]$Filter, [string]$ServicePrincipalId) }
-    function global:Get-MgServicePrincipalAppRoleAssignment { [CmdletBinding()] param([string]$ServicePrincipalId) }
+    function global:Get-MgServicePrincipalAppRoleAssignment { [CmdletBinding()] param([string]$ServicePrincipalId, [switch]$All) }
     function global:Get-MgContext { [CmdletBinding()] param() }
 }
 
@@ -52,6 +52,7 @@ Describe 'Convert-ApplicationAccessPolicyToRBAC' {
         }
 
         Mock -ModuleName EXORBACforAppManagement Get-MgServicePrincipalAppRoleAssignment {
+            if (-not $All) { throw 'Only the first page was requested.' }
             @(
                 [pscustomobject]@{ AppRoleId = 'role-mailread'; ResourceId = '99999999-9999-9999-9999-999999999999' }
                 [pscustomobject]@{ AppRoleId = 'role-ews';      ResourceId = '99999999-9999-9999-9999-999999999999' }
@@ -289,9 +290,9 @@ Describe 'Convert-ApplicationAccessPolicyToRBAC' {
             'Get-ManagementRoleAssignment' = 'param($Role, $Identity, $RoleAssignee)'
             'New-ManagementRoleAssignment' = 'param($App, $Role, $CustomResourceScope, $RecipientGroupScope, $Name)'
             'Get-DistributionGroup' = 'param($Identity)'; 'New-DistributionGroup' = 'param($Name)'; 'Set-DistributionGroup' = 'param($Identity)'
-            'Get-DistributionGroupMember' = 'param($Identity)'; 'Add-DistributionGroupMember' = 'param($Identity, $Member)'
+            'Get-DistributionGroupMember' = 'param($Identity, $ResultSize)'; 'Add-DistributionGroupMember' = 'param($Identity, $Member)'
             'Get-UnifiedGroup' = 'param($Identity)'; 'New-UnifiedGroup' = 'param($Name)'; 'Set-UnifiedGroup' = 'param($Identity)'
-            'Get-UnifiedGroupLinks' = 'param($Identity, $LinkType)'; 'Add-UnifiedGroupLinks' = 'param($Identity, $LinkType, $Links)'
+            'Get-UnifiedGroupLinks' = 'param($Identity, $LinkType, $ResultSize)'; 'Add-UnifiedGroupLinks' = 'param($Identity, $LinkType, $Links)'
         }
         foreach ($name in $exo.Keys) { Set-Item -Path "Function:\global:$name" -Value ([scriptblock]::Create("[CmdletBinding()] $($exo[$name])")) }
         try {

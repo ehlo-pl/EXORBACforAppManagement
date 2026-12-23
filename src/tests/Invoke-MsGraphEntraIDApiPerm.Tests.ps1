@@ -11,7 +11,7 @@ BeforeAll {
     $script:InvokeMsGraphEntraIDApiPerm = & (Get-Module EXORBACforAppManagement) { Get-Command -Name Invoke-MsGraphEntraIDApiPerm -CommandType Function }
 
     function global:Get-MgServicePrincipal { [CmdletBinding()] param([string]$Filter) }
-    function global:Get-MgServicePrincipalAppRoleAssignment { [CmdletBinding()] param([string]$ServicePrincipalId) }
+    function global:Get-MgServicePrincipalAppRoleAssignment { [CmdletBinding()] param([string]$ServicePrincipalId, [switch]$All) }
 
     $script:AppId = '11111111-1111-1111-1111-111111111111'
     $script:NewExport = {
@@ -43,6 +43,7 @@ Describe 'Invoke-MsGraphEntraIDApiPerm error handling' {
             else { [pscustomobject]@{ Id = 'app-sp'; AppId = $script:AppId } }
         }
         Mock -ModuleName EXORBACforAppManagement Get-MgServicePrincipalAppRoleAssignment {
+            if (-not $All) { throw 'Only the first page was requested.' }
             @([pscustomobject]@{ AppRoleId = 'mail-read'; ResourceId = 'graph-resource' })
         }
     }

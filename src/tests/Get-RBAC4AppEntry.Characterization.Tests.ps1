@@ -17,9 +17,9 @@ BeforeAll {
     function global:Get-ServicePrincipal { [CmdletBinding()] param([string]$Identity) }
     function global:Get-ManagementRoleAssignment { [CmdletBinding()] param([string]$Role, [string]$Identity) }
     function global:Get-UnifiedGroup { [CmdletBinding()] param([string]$Identity) }
-    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType) }
+    function global:Get-UnifiedGroupLinks { [CmdletBinding()] param([string]$Identity, [string]$LinkType, $ResultSize) }
     function global:Get-DistributionGroup { [CmdletBinding()] param([string]$Identity) }
-    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity) }
+    function global:Get-DistributionGroupMember { [CmdletBinding()] param([string]$Identity, $ResultSize) }
     function global:Get-ManagementScope { [CmdletBinding()] param([string]$Identity) }
     function global:Get-Recipient { [CmdletBinding()] param([string]$Identity, [string]$RecipientPreviewFilter, [string]$Anr, $ResultSize) }
 
@@ -134,13 +134,14 @@ Describe 'Get-RBAC4AppEntry characterization (golden files)' {
         Assert-RBAC4AppGolden -Name 'byapplication.json' -Actual (ConvertTo-Json -InputObject $rows -Depth 5)
     }
 
-    It 'refuses only the unreadable scope group without -Force' {
+    It 'refuses only the disabled assignment and the unreadable scope group without -Force' {
         $dir = Join-Path $TestDrive 'no-force'
         $errors = @()
         Get-RBAC4AppEntry -WarningAction SilentlyContinue | Export-RBAC4AppConfig -Path $dir -ErrorVariable errors -ErrorAction SilentlyContinue
-        @($errors).Count | Should -Be 1
-        "$($errors[0])" | Should -Match "AppMailSend-Adatum.*'Um365RAo1P-Adatum' could not be read"
-        @(Get-ChildItem -LiteralPath $dir -File).Count | Should -Be 6
+        @($errors).Count | Should -Be 2
+        "$($errors[0])" | Should -Match "AppMailR-Contoso.*is disabled"
+        "$($errors[1])" | Should -Match "AppMailSend-Adatum.*'Um365RAo1P-Adatum' or its members could not be read"
+        @(Get-ChildItem -LiteralPath $dir -File).Count | Should -Be 5
     }
 
     It 'exported YAML config per assignment, for every scope kind (-Force)' {
@@ -158,7 +159,7 @@ Describe 'Get-RBAC4AppEntry characterization (golden files)' {
 
     It 'exported JSON config per application into a single file path' {
         $path = Join-Path $TestDrive 'contoso.json'
-        Get-RBAC4AppEntry -RegisteredAppName 'Contoso' -WarningAction SilentlyContinue | Export-RBAC4AppConfig -PerApplication -Path $path -Format Json
+        Get-RBAC4AppEntry -RegisteredAppName 'Contoso' -WarningAction SilentlyContinue | Export-RBAC4AppConfig -PerApplication -Path $path -Format Json -Force -WarningAction SilentlyContinue
         Assert-RBAC4AppGolden -Name 'export-byapplication-contoso.json' -Actual (ConvertTo-RBAC4AppMaskedConfig ([System.IO.File]::ReadAllText($path)))
     }
 }
