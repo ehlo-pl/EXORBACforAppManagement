@@ -82,7 +82,7 @@ Describe 'Set-RBAC4AppEntry reconcile' {
         Mock -ModuleName EXORBACforAppManagement Get-Recipient { [pscustomobject]@{ PrimarySmtpAddress = $Identity; Name = $Identity } }
         Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment {
             [pscustomobject]@{
-                Name                      = $Identity
+                Name                      = $(if (Test-Path variable:Identity) { $Identity } else { 'AppMailSend-Contoso' })
                 Role                      = 'Application Mail.Send'
                 RoleAssigneeName          = '22222222-2222-2222-2222-222222222222'
                 RecipientWriteScope       = 'CustomRecipientScope'
@@ -222,7 +222,7 @@ Describe 'Set-RBAC4AppEntry reconcile' {
     It 'migrates a legacy group-scoped assignment onto the management scope in place' {
         Mock -ModuleName EXORBACforAppManagement Get-ManagementScope { }
         Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment {
-            [pscustomobject]@{ Name = $Identity; Role = 'Application Mail.Send'; RoleAssigneeName = '22222222-2222-2222-2222-222222222222'; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'Um365RAo1-Contoso_20d5848c-4d61-4b82-a44f-205adc37321f' }
+            [pscustomobject]@{ Name = 'AppMailSend-Contoso'; Role = 'Application Mail.Send'; RoleAssigneeName = '22222222-2222-2222-2222-222222222222'; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'Um365RAo1-Contoso_20d5848c-4d61-4b82-a44f-205adc37321f' }
         }
 
         $r = Set-RBAC4AppEntry -AssignmentScope ManagementScope -RegisteredAppName 'Contoso' -AccessGroupType M365Group -GroupPrefix 'Um365RAo1' -Role 'Mail.Send' -Confirm:$false
@@ -241,7 +241,7 @@ Describe 'Set-RBAC4AppEntry reconcile' {
 
     It 'falls back to remove + recreate when Set-ManagementRoleAssignment cannot re-scope' {
         Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment {
-            [pscustomobject]@{ Name = $Identity; Role = 'Application Mail.Send'; RoleAssigneeName = '22222222-2222-2222-2222-222222222222'; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'Um365RAo1-Contoso_20d5848c-4d61-4b82-a44f-205adc37321f' }
+            [pscustomobject]@{ Name = 'AppMailSend-Contoso'; Role = 'Application Mail.Send'; RoleAssigneeName = '22222222-2222-2222-2222-222222222222'; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = 'Um365RAo1-Contoso_20d5848c-4d61-4b82-a44f-205adc37321f' }
         }
         Mock -ModuleName EXORBACforAppManagement Set-ManagementRoleAssignment { throw 'not supported' }
 
@@ -447,7 +447,7 @@ Describe 'Set-RBAC4AppEntry validation and failure paths' {
         Mock -ModuleName EXORBACforAppManagement Get-Recipient { [pscustomobject]@{ PrimarySmtpAddress = $Identity; Name = $Identity } }
         Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment {
             [pscustomobject]@{
-                Name                      = $Identity
+                Name                      = $(if (Test-Path variable:Identity) { $Identity } else { 'AppMailSend-Contoso' })
                 Role                      = 'Application Mail.Send'
                 RoleAssigneeName          = '22222222-2222-2222-2222-222222222222'
                 RecipientWriteScope       = 'CustomRecipientScope'

@@ -1082,8 +1082,8 @@ Describe 'Invoke-RBAC4AppConfig name collisions and existing members' {
             $path
         }
         Mock -ModuleName EXORBACforAppManagement Get-ServicePrincipal { @($script:appA) }
-        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { [pscustomobject]@{ Name = 'AppMailSend-MailApp'; Role = 'Application Mail.Send'; RoleAssigneeType = 'ServicePrincipal'; RoleAssigneeName = $script:appA.ObjectId; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = "$($script:groupA)_20d5848c-4d61-4b82-a44f-205adc37321f" } } -ParameterFilter { -not $Identity }
-        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { } -ParameterFilter { $Identity }
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { [pscustomobject]@{ Name = 'AppMailSend-MailApp'; Role = 'Application Mail.Send'; RoleAssigneeType = 'ServicePrincipal'; RoleAssigneeName = $script:appA.ObjectId; RecipientWriteScope = 'Group'; CustomRecipientWriteScope = $null; CustomResourceScope = "$($script:groupA)_20d5848c-4d61-4b82-a44f-205adc37321f" } } -ParameterFilter { -not (Test-Path variable:Identity) }
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { } -ParameterFilter { Test-Path variable:Identity }
         Mock -ModuleName EXORBACforAppManagement New-RBAC4AppScopeGroup { [pscustomobject]@{ OwnerRequested = @('o'); OwnerAdded = @('o'); Group = [pscustomobject]@{ DistinguishedName = 'CN=g' } } }
         Mock -ModuleName EXORBACforAppManagement Get-DistributionGroupMember { [pscustomobject]@{ Name = 'u1'; PrimarySmtpAddress = 'u1@contoso.com' } }
         Mock -ModuleName EXORBACforAppManagement Get-Recipient { [pscustomobject]@{ Name = 'x'; PrimarySmtpAddress = $Identity } }
@@ -1175,14 +1175,14 @@ Describe 'Invoke-RBAC4AppConfig name collisions and existing members' {
 
         $r = Invoke-RBAC4AppConfig -Path $path -Confirm:$false -FailOnError -ErrorVariable errs -ErrorAction SilentlyContinue
         $r | Should -HaveCount 3
-        @($errs | Where-Object { $_.FullyQualifiedErrorId -like 'RBAC4AppOperationFailed*' }) | Should -HaveCount 2
+        @($errs | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -like 'RBAC4AppOperationFailed*' }) | Should -HaveCount 2
 
         $script:seen = @()
         { Invoke-RBAC4AppConfig -Path $path -Confirm:$false -FailOnError -ErrorAction Stop | ForEach-Object { $script:seen += $_ } } | Should -Throw '*access denied*'
         $script:seen | Should -HaveCount 3
 
         Invoke-RBAC4AppConfig -Path $path -Confirm:$false -ErrorVariable quiet | Out-Null
-        @($quiet | Where-Object { $_.FullyQualifiedErrorId -like 'RBAC4AppOperationFailed*' }) | Should -HaveCount 0
+        @($quiet | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -like 'RBAC4AppOperationFailed*' }) | Should -HaveCount 0
     }
 
     It 'handles existing and failing members without skipping the role assignment' {

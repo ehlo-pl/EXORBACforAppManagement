@@ -611,7 +611,7 @@ Describe 'New-RBAC4AppEntry name collisions and existing members' {
 
         Mock -ModuleName EXORBACforAppManagement Get-ConnectionInformation { [pscustomobject]@{ TenantId = 'tenant-1'; UserPrincipalName = 'admin@contoso.com' } }
         Mock -ModuleName EXORBACforAppManagement Get-ServicePrincipal { @($script:appA, $script:appB) }
-        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { if (-not $Identity -or $Identity -eq $script:assignmentA.Name) { $script:assignmentA } }
+        Mock -ModuleName EXORBACforAppManagement Get-ManagementRoleAssignment { if (-not (Test-Path variable:Identity) -or $Identity -eq $script:assignmentA.Name) { $script:assignmentA } }
         Mock -ModuleName EXORBACforAppManagement New-RBAC4AppScopeGroup { [pscustomobject]@{ OwnerRequested = @('o'); OwnerAdded = @('o'); AlreadyExisted = $true; Group = [pscustomobject]@{ DistinguishedName = 'CN=g' } } }
         Mock -ModuleName EXORBACforAppManagement Get-DistributionGroupMember { $script:memberLinks }
         Mock -ModuleName EXORBACforAppManagement Get-UnifiedGroupLinks { $script:memberLinks }

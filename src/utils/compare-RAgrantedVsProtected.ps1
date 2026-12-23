@@ -22,7 +22,7 @@ Write-Host "Querying Exchange Online Application Access Policies..." -Foreground
 $PolicyLookup = @{}
 try {
     # Attempt to retrieve all existing policies
-    $exoPolicies = Get-ApplicationAccessPolicy -ErrorAction Stop
+    $exoPolicies = @(Get-ApplicationAccessPolicy -ErrorAction Stop)
     
     foreach ($policy in $exoPolicies) {
         $appKey = $policy.AppId.ToString()
@@ -92,7 +92,7 @@ foreach ($app in $Apps) {
     }
 
     # Check if this app has any EXO policies associated
-    $appPolicies = if ($PolicyLookup.ContainsKey($app.AppId)) { $PolicyLookup[$app.AppId] } else { @() }
+    $appPolicies = @(if ($PolicyLookup.ContainsKey($app.AppId)) { $PolicyLookup[$app.AppId] })
     $hasPolicy   = ($appPolicies.Count -gt 0)
     $scopeNames  = if ($hasPolicy) { ($appPolicies.ScopeName | Where-Object { $_ } | Select-Object -Unique) -join "; " } else { $null }
 
@@ -108,7 +108,7 @@ foreach ($app in $Apps) {
         }
 
         # Determine if this permission interacts with mailboxes
-        $isMailRelated = ($resourceSp.AppId -in @($GraphAppId, $ExoAppId)) -and ($roleName -in $ExchangeRelevantPermissions)
+        $isMailRelated = [bool]$resourceSp -and ($resourceSp.AppId -in @($GraphAppId, $ExoAppId)) -and ($roleName -in $ExchangeRelevantPermissions)
 
         # Evaluate risk/scoping status
         $mailboxScopeStatus = "N/A (Non-Mailbox Permission)"
