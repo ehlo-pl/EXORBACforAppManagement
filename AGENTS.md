@@ -184,7 +184,7 @@ src/EXORBACforAppManagement/
 src/tests/                       # Pester v5 tests (one *.Tests.ps1 per area)
 src/utils/                       # helper scripts (not part of the built module)
 src/build.ps1                    # Init / Clean / Analyze / Test / Build tasks
-PSScriptAnalyzerSettings.psd1    # analyzer config (build fails only on Error severity)
+src/PSScriptAnalyzerSettings.psd1 # analyzer config (build fails only on Error severity)
 .github/workflows/ci.yml         # CI: ./src/build.ps1 -Task All on ubuntu-latest (pwsh)
 .github/workflows/release.yml    # Release: on v* tag -> build + GitHub release with module zip
 docs/CHANGELOG.md                # Keep a Changelog history
@@ -254,7 +254,7 @@ Always validate mutating changes with `-WhatIf` first. `New-RBAC4AppEntry`
 ```
 
 - **Init** installs Pester (>=5) and PSScriptAnalyzer if missing (trusts PSGallery first).
-- **Analyze** runs PSScriptAnalyzer over `src` using `PSScriptAnalyzerSettings.psd1`; it fails only
+- **Analyze** runs PSScriptAnalyzer over `src` using `src/PSScriptAnalyzerSettings.psd1`; it fails only
   on Error-severity findings (warnings are reported but non-blocking).
 - **Test** runs the Pester suite and writes `testResults.xml` (NUnit) for the CI artifact.
 - **Build** copies the module to `output/<version>/EXORBACforAppManagement` and validates the manifest.

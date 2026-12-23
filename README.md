@@ -862,7 +862,7 @@ src/EXORBACforAppManagement/
 src/tests/                       # Pester v5 tests
 src/utils/                       # helper scripts (not part of the built module)
 src/build.ps1                    # Init / Clean / Analyze / Test / Build
-PSScriptAnalyzerSettings.psd1    # analyzer config (build fails only on Error severity)
+src/PSScriptAnalyzerSettings.psd1 # analyzer config (build fails only on Error severity)
 .github/workflows/ci.yml         # CI: ./src/build.ps1 -Task All on ubuntu-latest
 .github/workflows/release.yml    # Release on v* tag -> GitHub release with module zip
 docs/CHANGELOG.md                # version history

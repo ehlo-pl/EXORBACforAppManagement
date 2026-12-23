@@ -139,7 +139,7 @@ No version had been published, so this is a clean break without deprecation shim
 - The helper scripts folder `scripts/` is now `src/utils/` (e.g. `./src/utils/Show-CoverageGaps.ps1`,
   `./src/utils/Export-RBAC4AppStateReport.ps1`) and the Pester suite moved from `tests/` to
   `src/tests/`; neither is part of the built module. Earlier entries below keep the old paths.
-- `CHANGELOG.md` moved to `docs/`, `SECURITY.md` to `.github/`, and `build.ps1` to `src/` (run
+- `CHANGELOG.md` moved to `docs/`, `SECURITY.md` to `.github/`, and `build.ps1` and `PSScriptAnalyzerSettings.psd1` to `src/` (run
   `./src/build.ps1`; `output/` and the test results are still written to the repository root).
 - **Breaking:** config schema is now **4.4**, and it is the only supported version. Every reader
   refuses or skips a file that names another `SchemaVersion`: `Invoke-RBAC4AppConfig` (error),

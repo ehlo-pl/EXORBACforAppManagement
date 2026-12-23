@@ -25,7 +25,7 @@ Most of the serious findings come from two causes:
 | Pester suite | 661 passed, 0 failed |
 | Code coverage | 96.7% (gate: 90%) |
 | `build.ps1 -Task Build` | Passed |
-| PSScriptAnalyzer | **Not run**: the module is not installed on the review machine |
+| PSScriptAnalyzer 1.25.0 | No errors, 1 warning. Run after the review, on `b0.8.35`. The warning (`DscAuthentication` unused in `Write-RBAC4AppConfigFile.ps1:32`) is a false positive: a script block in the function uses it |
 | Windows PowerShell 5.1 | **Not tested**: the machine's execution policy blocks unsigned scripts |
 | Live Exchange Online or Graph tenant | **Not tested** |
 

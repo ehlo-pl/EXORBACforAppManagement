@@ -46,7 +46,7 @@ $TestsPath    = Join-Path (Join-Path $RepoRoot 'src') 'tests'
 $OutputPath   = Join-Path $RepoRoot 'output'
 $TestResults  = Join-Path $RepoRoot 'testResults.xml'
 $CoverageFile = Join-Path $RepoRoot 'coverage.xml'
-$SettingsPath = Join-Path $RepoRoot 'PSScriptAnalyzerSettings.psd1'
+$SettingsPath = Join-Path $PSScriptRoot 'PSScriptAnalyzerSettings.psd1'
 
 function Resolve-TaskList {
     param([string[]] $Requested)
