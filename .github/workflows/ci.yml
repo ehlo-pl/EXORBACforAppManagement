@@ -19,7 +19,7 @@ jobs:
 
       - name: Run build (Init, Clean, Analyze, Test, Build)
         shell: pwsh
-        run: ./build.ps1 -Task All
+        run: ./src/build.ps1 -Task All
 
       - name: Publish test results
         if: always()

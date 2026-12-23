@@ -98,7 +98,7 @@ Public functions (each in its own file under `src/EXORBACforAppManagement/Public
 - **`New-RBAC4AppConfig`** / **`Invoke-RBAC4AppConfig`** — a two-session alternative to
   `New-RBAC4AppEntry` for provisioning a brand-new (never-before-registered) application across two
   separate PowerShell sessions. `New-RBAC4AppConfig` is the Graph half: resolves the Entra SP and
-  writes a config file (schema version `4.4`, the only supported one: `Invoke-RBAC4AppConfig` and the `New-RBAC4AppConfig -Repository` state file refuse any other `SchemaVersion`, `utils/Export-RBAC4AppStateReport.ps1` skips it, and no legacy key or version-dependent default is read anywhere - do not add compatibility reads; top-level `Rbac:`/`RbacScope:` sections, a `Metadata:` section for descriptive fields and `ChangeReference`, `TenantId` inside `Application:` (informational), a `Runtime:` section holding `GeneratedAt`, and - from `Convert-ApplicationAccessPolicyToRBAC` only - a `ConversionResult:` section) in
+  writes a config file (schema version `4.4`, the only supported one: `Invoke-RBAC4AppConfig` and the `New-RBAC4AppConfig -Repository` state file refuse any other `SchemaVersion`, `src/utils/Export-RBAC4AppStateReport.ps1` skips it, and no legacy key or version-dependent default is read anywhere - do not add compatibility reads; top-level `Rbac:`/`RbacScope:` sections, a `Metadata:` section for descriptive fields and `ChangeReference`, `TenantId` inside `Application:` (informational), a `Runtime:` section holding `GeneratedAt`, and - from `Convert-ApplicationAccessPolicyToRBAC` only - a `ConversionResult:` section) in
   either format via `-Format` - YAML (default, `.yml`) or JSON (`.json`), same schema either way.
   `-Format M365DSC` (also on `Export-RBAC4AppConfig` and `Convert-ApplicationAccessPolicyToRBAC`)
   writes the YAML plus a Microsoft365DSC configuration script (`.ps1`, same name) rendered by the
@@ -181,19 +181,22 @@ src/EXORBACforAppManagement/
                                  # ConvertTo-RBAC4AppApplicationRow,
                                  # ConvertTo-RBAC4AppConfigFromEntry, Write-RBAC4AppConfigFile,
                                  # ConvertTo-RBAC4AppM365Dsc (+ ConvertTo-RBAC4AppDscLiteral; -Format M365DSC)
-tests/                           # Pester v5 tests (one *.Tests.ps1 per area)
-build.ps1                        # Init / Clean / Analyze / Test / Build tasks
+src/tests/                       # Pester v5 tests (one *.Tests.ps1 per area)
+src/utils/                       # helper scripts (not part of the built module)
+src/build.ps1                    # Init / Clean / Analyze / Test / Build tasks
 PSScriptAnalyzerSettings.psd1    # analyzer config (build fails only on Error severity)
-.github/workflows/ci.yml         # CI: ./build.ps1 -Task All on ubuntu-latest (pwsh)
+.github/workflows/ci.yml         # CI: ./src/build.ps1 -Task All on ubuntu-latest (pwsh)
 .github/workflows/release.yml    # Release: on v* tag -> build + GitHub release with module zip
-CHANGELOG.md                     # Keep a Changelog history
+docs/CHANGELOG.md                # Keep a Changelog history
+docs/code-review/                # code review reports
+.github/SECURITY.md              # security policy
 ```
 
 Build artifacts (`output/`, `testResults.xml`) are git-ignored.
 
 ## Releasing
 
-Bump `ModuleVersion` in the manifest and add a `CHANGELOG.md` entry, then push a matching `v*` tag
+Bump `ModuleVersion` in the manifest and add a `docs/CHANGELOG.md` entry, then push a matching `v*` tag
 to `main` (e.g. `git tag v0.2.0; git push origin v0.2.0`). `release.yml` builds/tests the module,
 packages `output/<version>/EXORBACforAppManagement` into a zip, and creates the GitHub release with generated notes.
 
@@ -242,12 +245,12 @@ Always validate mutating changes with `-WhatIf` first. `New-RBAC4AppEntry`
 
 ## Build & test
 
-`build.ps1` is the entry point for all quality gates (CI runs `./build.ps1 -Task All`):
+`src/build.ps1` is the entry point for all quality gates (CI runs `./src/build.ps1 -Task All`):
 
 ```powershell
-./build.ps1                 # All: Init, Clean, Analyze, Test, Build
-./build.ps1 -Task Test      # just run the Pester suite
-./build.ps1 -Task Analyze   # just run PSScriptAnalyzer
+./src/build.ps1                 # All: Init, Clean, Analyze, Test, Build
+./src/build.ps1 -Task Test      # just run the Pester suite
+./src/build.ps1 -Task Analyze   # just run PSScriptAnalyzer
 ```
 
 - **Init** installs Pester (>=5) and PSScriptAnalyzer if missing (trusts PSGallery first).
@@ -264,8 +267,8 @@ installed in CI, each test defines **global** stub functions for the cmdlets it 
 parameters it filters on, e.g. `-Role`) so `Mock -ModuleName EXORBACforAppManagement` can bind and
 intercept them. Add new stubs the same way when a function starts calling a new external cmdlet.
 
-Coverage gate: `./build.ps1 -Task Test` fails below `-CoverageThreshold` (default 90%). After a run,
-`./utils/Show-CoverageGaps.ps1 [-Top N]` lists each file's missed line numbers from `coverage.xml`.
+Coverage gate: `./src/build.ps1 -Task Test` fails below `-CoverageThreshold` (default 90%). After a run,
+`./src/utils/Show-CoverageGaps.ps1 [-Top N]` lists each file's missed line numbers from `coverage.xml`.
 Validation throws and failure paths of each public function live in a
 `Describe '<Function> ... failure paths'` block at the end of its test file, reusing that file's
 main `BeforeEach` fixture.

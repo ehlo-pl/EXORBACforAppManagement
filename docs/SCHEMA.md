@@ -12,7 +12,7 @@
 - `Metadata` is descriptive only. It is returned to the caller but does not affect provisioning.
 - Only the current schema version is supported. A file that names another `SchemaVersion` is
   rejected by `Invoke-RBAC4AppConfig` and by `New-RBAC4AppConfig -Repository`, and skipped by
-  `utils/Export-RBAC4AppStateReport.ps1`; no older layout is read. Re-generate older files.
+  `src/utils/Export-RBAC4AppStateReport.ps1`; no older layout is read. Re-generate older files.
 
 ## Current version
 

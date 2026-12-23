@@ -69,7 +69,7 @@ function Get-RBAC4AppDefaultGroupPrefix {
 # and Invoke-RBAC4AppConfig accepts only this version - no compatibility with earlier ones.
 $script:RBAC4AppConfigSchemaVersion = '4.4'
 # The same holds for the New-RBAC4AppConfig -Repository state file and
-# utils/Export-RBAC4AppStateReport.ps1: a file that names another SchemaVersion is refused / skipped.
+# src/utils/Export-RBAC4AppStateReport.ps1: a file that names another SchemaVersion is refused / skipped.
 # There is no reading of older layouts (legacy keys, version-dependent defaults) anywhere.
 
 # Values a config file falls back to when a key is absent. ConvertTo-RBAC4AppConfig omits any key

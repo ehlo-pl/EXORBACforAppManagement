@@ -18,7 +18,7 @@ jobs:
 
       - name: Build, analyze, and test
         shell: pwsh
-        run: ./build.ps1 -Task All
+        run: ./src/build.ps1 -Task All
 
       - name: Package module
         shell: pwsh
