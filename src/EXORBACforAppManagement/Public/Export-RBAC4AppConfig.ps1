@@ -20,9 +20,11 @@ non-application role) is a non-terminating error; the other configs are still wr
 Guessed data is refused unless -Force:
 - an application identity inferred from the generated role assignment name
   (ServicePrincipalIdSource NameHeuristic);
-- a group scope whose group could not be read (ScopeGroupResolved $false). With -Force it is
+- a group scope whose group or members could not be read (ScopeGroupResolved $false). With -Force it is
   exported as a reference-only AccessGroupType HybridMailEnabledSecurityGroup with no members, which
-  Invoke-RBAC4AppConfig validates but never creates.
+  Invoke-RBAC4AppConfig validates but never creates;
+- a disabled role assignment: a config cannot express that, so applying it could grant access that
+  was switched off. With -PerApplication the application's enabled assignments are still exported.
 The reason is recorded in the config's Runtime.CollectedWarnings, together with the rows' own
 warnings.
 
@@ -56,7 +58,7 @@ Build one config per application (and scope) instead of one per role assignment.
 Emit one { Path; Config } object per config written.
 
 .PARAMETER Force
-Export guessed data (see DESCRIPTION) instead of refusing it.
+Export guessed data and disabled assignments (see DESCRIPTION) instead of refusing it.
 
 .EXAMPLE
 Get-RBAC4AppEntry -RegisteredAppName 'Contoso Mail App' | Export-RBAC4AppConfig -Path .\configs
@@ -134,6 +136,12 @@ function Export-RBAC4AppConfig {
     }
 
     end {
+        if (-not $Force) {
+            foreach ($disabled in @($rows | Where-Object { $false -eq $_.Enabled })) {
+                Write-Error -Message ("Cannot export role assignment '{0}' without -Force because it is disabled: a config cannot express that, so applying it could grant access that was switched off." -f $disabled.Name)
+                $null = $rows.Remove($disabled)
+            }
+        }
         if ($rows.Count -eq 0) { return }
 
         # Each unit becomes one config: rows sharing the application and the resolved scope.

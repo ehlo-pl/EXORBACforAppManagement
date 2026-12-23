@@ -10,7 +10,9 @@ function ConvertTo-RBAC4AppConfigFromEntry {
     #   - a Group/GroupDirect scope whose group could not be read (ScopeGroupResolved $false). With
     #     -Force it is exported as a reference-only HybridMailEnabledSecurityGroup with no members, so
     #     Invoke-RBAC4AppConfig validates the group instead of creating an empty one.
-    # Either way the reason lands in the config's Runtime.CollectedWarnings.
+    # Either way the reason lands in the config's Runtime.CollectedWarnings. A config cannot express a
+    # disabled assignment; Export-RBAC4AppConfig drops those rows without -Force, and with it each one
+    # adds a warning here.
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
@@ -58,6 +60,12 @@ function ConvertTo-RBAC4AppConfigFromEntry {
         $configWarnings.Add($msg)
     }
 
+    foreach ($disabled in @($rows | Where-Object { $false -eq $_.Enabled })) {
+        $msg = "Role assignment '{0}' is disabled in Exchange Online, but a config cannot express that: applying this one where the assignment does not exist grants the access." -f $disabled.Name
+        $configWarnings.Add($msg)
+        $newWarnings.Add($msg)
+    }
+
     $nonAppRole = $rows | Where-Object { [string]$_.Role -notlike 'Application *' } | Select-Object -First 1
     if ($nonAppRole) {
         return & $fail ("Cannot export role assignment '{0}' because '{1}' is not an application role." -f $nonAppRole.Name, $nonAppRole.Role)
@@ -82,11 +90,11 @@ function ConvertTo-RBAC4AppConfigFromEntry {
             $members = @($first.ScopeMembers | Where-Object { $_ })
         }
         elseif (-not $Force) {
-            return & $fail ("Cannot export role assignment '{0}' without -Force because its scope group '{1}' could not be read (deleted, renamed, or not visible to this session). -Force exports it as a reference-only HybridMailEnabledSecurityGroup that Invoke-RBAC4AppConfig validates but never creates." -f $label, $groupName) $true
+            return & $fail ("Cannot export role assignment '{0}' without -Force because its scope group '{1}' or its members could not be read (deleted, renamed, not visible to this session, or the read failed). -Force exports it as a reference-only HybridMailEnabledSecurityGroup that Invoke-RBAC4AppConfig validates but never creates." -f $label, $groupName) $true
         }
         else {
             $accessGroupType = 'HybridMailEnabledSecurityGroup'
-            $msg = "Role assignment '{0}': scope group '{1}' could not be read; exported as reference-only AccessGroupType 'HybridMailEnabledSecurityGroup' with no members - review the config before using it." -f $label, $groupName
+            $msg = "Role assignment '{0}': scope group '{1}' or its members could not be read; exported as reference-only AccessGroupType 'HybridMailEnabledSecurityGroup' with no members - review the config before using it." -f $label, $groupName
             $configWarnings.Add($msg)
             $newWarnings.Add($msg)
         }

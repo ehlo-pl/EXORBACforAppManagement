@@ -42,7 +42,7 @@ Public functions (each in its own file under `src/EXORBACforAppManagement/Public
   `Invoke-RBAC4AppConfig` (per assignment, or `-PerApplication`); never reads EXO. Collects in
   `process`, writes in `end`; `SupportsShouldProcess` (`ConfirmImpact='Low'`), `-PassThru`. Refuses
   guessed data without `-Force`: a `ServicePrincipalIdSource` of `NameHeuristic`, or an unreadable
-  scope group (`ScopeGroupResolved` `$false`), which `-Force` exports as a reference-only
+  scope group or membership (`ScopeGroupResolved` `$false`), which `-Force` exports as a reference-only
   `HybridMailEnabledSecurityGroup` with no members (never a type guessed from the group-name prefix).
   Replaces `Get-RBAC4AppEntry -ExportConfig`.
 - **`New-RBAC4AppUnifiedGroup`** — ensures/creates and configures the scoped Unified Group used
@@ -98,7 +98,7 @@ Public functions (each in its own file under `src/EXORBACforAppManagement/Public
 - **`New-RBAC4AppConfig`** / **`Invoke-RBAC4AppConfig`** — a two-session alternative to
   `New-RBAC4AppEntry` for provisioning a brand-new (never-before-registered) application across two
   separate PowerShell sessions. `New-RBAC4AppConfig` is the Graph half: resolves the Entra SP and
-  writes a config file (schema version `4.4`, the only supported one: `Invoke-RBAC4AppConfig` and the `New-RBAC4AppConfig -Repository` state file refuse any other `SchemaVersion`, `utils/Export-RBAC4AppStateReport.ps1` skips it, and no legacy key or version-dependent default is read anywhere - do not add compatibility reads; top-level `Rbac:`/`RbacScope:` sections, a `Metadata:` section for descriptive fields and `ChangeReference`, `TenantId` inside `Application:` (informational), a `Runtime:` section holding `GeneratedAt`, and - from `Convert-ApplicationAccessPolicyToRBAC` only - a `ConversionResult:` section) in
+  writes a config file (schema version `4.4`, the only supported one: `Invoke-RBAC4AppConfig` and the `New-RBAC4AppConfig -Repository` state file refuse any other `SchemaVersion`, `src/utils/Export-RBAC4AppStateReport.ps1` skips it, and no legacy key or version-dependent default is read anywhere - do not add compatibility reads; top-level `Rbac:`/`RbacScope:` sections, a `Metadata:` section for descriptive fields and `ChangeReference`, `TenantId` inside `Application:` (informational), a `Runtime:` section holding `GeneratedAt`, and - from `Convert-ApplicationAccessPolicyToRBAC` only - a `ConversionResult:` section) in
   either format via `-Format` - YAML (default, `.yml`) or JSON (`.json`), same schema either way.
   `-Format M365DSC` (also on `Export-RBAC4AppConfig` and `Convert-ApplicationAccessPolicyToRBAC`)
   writes the YAML plus a Microsoft365DSC configuration script (`.ps1`, same name) rendered by the
@@ -178,23 +178,33 @@ src/EXORBACforAppManagement/
                                  # Get-RBAC4AppEntry pipeline: Get-RBAC4AppAssignmentSet,
                                  # Get-RBAC4AppServicePrincipalIndex, Resolve-RBAC4AppAssignee,
                                  # Test-RBAC4AppAssigneeMatch, ConvertTo-RBAC4AppEntryRow,
+                                 # Test-RBAC4AppAssignmentOwner, Assert-RBAC4AppNoNameCollision,
+                                 # Add-RBAC4AppScopeGroupMember (New-/Set-/Invoke- safety),
+                                 # Get-RBAC4AppScopeGroup + Test-RBAC4AppNotFoundError (fail-closed read),
+                                 # Resolve-RBAC4AppScopeGroupIdentity (explicit vs sanitized name),
+                                 # Resolve-RBAC4AppRoleList (throws on unknown roles),
+                                 # Update-RBAC4AppRoleAssignmentScope (recreate with restore),
+                                 # Export-RBAC4AppSummary (-SummaryPath),
                                  # ConvertTo-RBAC4AppApplicationRow,
                                  # ConvertTo-RBAC4AppConfigFromEntry, Write-RBAC4AppConfigFile,
                                  # ConvertTo-RBAC4AppM365Dsc (+ ConvertTo-RBAC4AppDscLiteral; -Format M365DSC)
-tests/                           # Pester v5 tests (one *.Tests.ps1 per area)
-build.ps1                        # Init / Clean / Analyze / Test / Build tasks
-PSScriptAnalyzerSettings.psd1    # analyzer config (build fails only on Error severity)
-.github/workflows/ci.yml         # CI: ./build.ps1 -Task All on ubuntu-latest (pwsh)
+src/tests/                       # Pester v5 tests (one *.Tests.ps1 per area)
+src/utils/                       # helper scripts (not part of the built module)
+src/build.ps1                    # Init / Clean / Analyze / Test / Build tasks
+src/PSScriptAnalyzerSettings.psd1 # analyzer config (build fails only on Error severity)
+.github/workflows/ci.yml         # CI: ./src/build.ps1 -Task All on ubuntu-latest (pwsh)
 .github/workflows/release.yml    # Release: on v* tag -> build + GitHub release with module zip
-CHANGELOG.md                     # Keep a Changelog history
+docs/CHANGELOG.md                # Keep a Changelog history
+docs/code-review/                # code review reports
+.github/SECURITY.md              # security policy
 ```
 
 Build artifacts (`output/`, `testResults.xml`) are git-ignored.
 
 ## Releasing
 
-Bump `ModuleVersion` in the manifest and add a `CHANGELOG.md` entry, then push a matching `v*` tag
-to `main` (e.g. `git tag v0.2.0; git push origin v0.2.0`). `release.yml` builds/tests the module,
+Bump `ModuleVersion` in the manifest and add a `docs/CHANGELOG.md` entry, then push a matching `v*` tag
+to `main` (e.g. `git tag v0.2.0; git push origin v0.2.0`). `release.yml` fails when the tag is not `v<ModuleVersion>`, builds/tests the module,
 packages `output/<version>/EXORBACforAppManagement` into a zip, and creates the GitHub release with generated notes.
 
 ## Running / developing
@@ -242,19 +252,22 @@ Always validate mutating changes with `-WhatIf` first. `New-RBAC4AppEntry`
 
 ## Build & test
 
-`build.ps1` is the entry point for all quality gates (CI runs `./build.ps1 -Task All`):
+`src/build.ps1` is the entry point for all quality gates (CI runs `./src/build.ps1 -Task All`):
 
 ```powershell
-./build.ps1                 # All: Init, Clean, Analyze, Test, Build
-./build.ps1 -Task Test      # just run the Pester suite
-./build.ps1 -Task Analyze   # just run PSScriptAnalyzer
+./src/build.ps1                 # All: Init, Clean, Analyze, Test, Build
+./src/build.ps1 -Task Test      # just run the Pester suite
+./src/build.ps1 -Task Analyze   # just run PSScriptAnalyzer
 ```
 
 - **Init** installs Pester (>=5) and PSScriptAnalyzer if missing (trusts PSGallery first).
-- **Analyze** runs PSScriptAnalyzer over `src` using `PSScriptAnalyzerSettings.psd1`; it fails only
+- **Analyze** runs PSScriptAnalyzer over `src` using `src/PSScriptAnalyzerSettings.psd1`; it fails only
   on Error-severity findings (warnings are reported but non-blocking).
 - **Test** runs the Pester suite and writes `testResults.xml` (NUnit) for the CI artifact.
 - **Build** copies the module to `output/<version>/EXORBACforAppManagement` and validates the manifest.
+
+CI also runs `src/utils/Test-WindowsPowerShell.ps1` in Windows PowerShell 5.1, the manifest's minimum: an
+import and config round trip with stub cmdlets (the Pester suite needs PowerShell 7).
 
 ### Test approach
 
@@ -264,8 +277,8 @@ installed in CI, each test defines **global** stub functions for the cmdlets it 
 parameters it filters on, e.g. `-Role`) so `Mock -ModuleName EXORBACforAppManagement` can bind and
 intercept them. Add new stubs the same way when a function starts calling a new external cmdlet.
 
-Coverage gate: `./build.ps1 -Task Test` fails below `-CoverageThreshold` (default 90%). After a run,
-`./utils/Show-CoverageGaps.ps1 [-Top N]` lists each file's missed line numbers from `coverage.xml`.
+Coverage gate: `./src/build.ps1 -Task Test` fails below `-CoverageThreshold` (default 90%). After a run,
+`./src/utils/Show-CoverageGaps.ps1 [-Top N]` lists each file's missed line numbers from `coverage.xml`.
 Validation throws and failure paths of each public function live in a
 `Describe '<Function> ... failure paths'` block at the end of its test file, reusing that file's
 main `BeforeEach` fixture.
@@ -293,12 +306,24 @@ main `BeforeEach` fixture.
   (delegated to `New-RBAC4AppManagementScope`) → one `New-ManagementRoleAssignment` per role bound
   directly to the group via `-RecipientGroupScope` (default) or to the scope via `-CustomResourceScope`.
   The group steps run only for `-ScopeKind Group`. The scope group name is
-  `"{GroupPrefix}-{SP.DisplayName}"` sanitized by the private `Get-RBAC4AppScopeGroupName` (via `Format-RBAC4AppSafeName`). Output is one `[pscustomobject]` summary, also exported to
-  `$env:TEMP\<name>_<timestamp>_<8 hex>.clixml` (an export failure is a summary warning); per-item errors are surfaced in `Errors`, not thrown. The
+  `"{GroupPrefix}-{SP.DisplayName}"` sanitized by the private `Get-RBAC4AppScopeGroupName` (via `Format-RBAC4AppSafeName`). Output is one `[pscustomobject]` summary, saved to a
+  `.clixml` file only with `-SummaryPath <folder>` (private `Export-RBAC4AppSummary`, shared with
+  `Invoke-RBAC4AppConfig`; an export failure is a summary warning); per-item errors are surfaced in `Errors`, not thrown. The
   summary reports the owner as `OwnerRequested`/`OwnerAdded` (read from the
   scope group result) alongside `MembersRequested`/`MembersAdded`. The orchestrator
   captures the delegated functions' warnings via `-WarningVariable` to keep the summary `Warnings`
   (e.g. the group "already exists" note).
+
+- **Disabled assignments** (`Enabled` `$false`) are access someone switched off: never re-enable,
+  re-scope or recreate one, and never report it as valid. `Export-RBAC4AppConfig` needs `-Force` for
+  them, because a config cannot express the state.
+
+- **Name collisions:** generated names are sanitized and truncated, so two apps can derive the same
+  ones. `New-`/`Set-RBAC4AppEntry` and `Invoke-RBAC4AppConfig` call the private
+  `Assert-RBAC4AppNoNameCollision` before their first change; it throws when a generated assignment,
+  group or management scope name is used by another (or an unidentifiable) assignee. Explicit names may
+  be shared. Ownership is always `Test-RBAC4AppAssignmentOwner`, never a name substring - test mocks of
+  `Get-ManagementRoleAssignment` therefore need a `RoleAssigneeName`.
 
 - **Config files are sparse:** the private `ConvertTo-RBAC4AppConfig` (every config writer goes
   through it) writes only used, non-empty, non-default entries - except `Metadata`, which is always
@@ -335,7 +360,7 @@ main `BeforeEach` fixture.
   private `Get-RBAC4AppManagementScopeName`, max 64 chars). The private
   `ConvertTo-RBAC4AppRecipientFilter` builds the filter, `ConvertFrom-RBAC4AppRecipientFilter`
   parses it back into a kind (used by `Get-`), `Test-RBAC4AppRecipientFilterEqual` compares filters
-  loosely (case/whitespace/parentheses), and `Get-RBAC4AppAssignmentScopeState` classifies an
+  by structure (ignores case, whitespace outside quotes and redundant parentheses; anything else differs), and `Get-RBAC4AppAssignmentScopeState` classifies an
   existing assignment as `Target`, `LegacyGroup` (bound to a group via `RecipientWriteScope=Group`),
   or `Other`. Under `-AssignmentScope ManagementScope`, `New-RBAC4AppEntry`/`Invoke-RBAC4AppConfig` warn on
   `LegacyGroup` and leave it; `Set-RBAC4AppEntry` re-binds it (in either direction, per
@@ -458,7 +483,8 @@ main `BeforeEach` fixture.
      `Get-ServicePrincipal`/`Get-ManagementRoleAssignment` reads, whose output feeds exported configs)
      uses `-ErrorAction Stop`; never
      let `SilentlyContinue` turn a read failure into "nothing found". Note: EXO
-     `Get-ManagementRoleAssignment` and `Get-ServicePrincipal` have no `-ResultSize` parameter.
+     `Get-ManagementRoleAssignment` and `Get-ServicePrincipal` have no `-ResultSize` parameter. Read a
+     scope group with `Get-RBAC4AppScopeGroup`: only a recognized "not found" error means it is absent.
 
 - Pure PowerShell; depends on the Microsoft.Graph and ExchangeOnlineManagement modules being
   installed and connected at runtime (documented, not declared as `RequiredModules`).

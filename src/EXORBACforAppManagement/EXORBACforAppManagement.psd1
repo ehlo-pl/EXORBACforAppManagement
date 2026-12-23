@@ -12,7 +12,7 @@
 RootModule = 'EXORBACforAppManagement.psm1'
 
 # Version number of this module.
-ModuleVersion = '0.8.34'
+ModuleVersion = '0.8.36'
 
 # Supported PSEditions
 # CompatiblePSEditions = @()

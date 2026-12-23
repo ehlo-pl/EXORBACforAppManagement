@@ -321,6 +321,8 @@ function Set-RBAC4AppEntry {
             throw "-ScopeFilter is required when -ScopeKind is Filter."
         }
 
+        $rolesNormalized = @(Resolve-RBAC4AppRoleList -Role $Role)
+
         $assignmentScopeInfo = Resolve-RBAC4AppAssignmentScope -ScopeKind $ScopeKind -AssignmentScope $AssignmentScope -BoundParameters $PSBoundParameters
         $AssignmentScope = $assignmentScopeInfo.AssignmentScope
         $isDirectGroup = $AssignmentScope -eq 'RecipientGroupScope'
@@ -367,6 +369,7 @@ function Set-RBAC4AppEntry {
             RoleAssignmentsCreated    = @()
             RoleAssignmentsRescoped   = @()
             RoleAssignmentsUnchanged  = @()
+            RoleAssignmentsDisabled   = @()
             IsValid                   = $false
             Warnings                  = @()
             Errors                    = @()
@@ -420,19 +423,27 @@ function Set-RBAC4AppEntry {
                 Write-Warning -Message $ignoredMsg
             }
 
+            $result.RolesNormalized = $rolesNormalized
+            $scopeName = Get-RBAC4AppManagementScopeName -DisplayName $sp.DisplayName -Prefix $ManagementScopePrefix -Name $ManagementScopeName -AppId $sp.AppId
+
             $group = $null
             $currentGroup = $null
             $targetGroup = $null
+            $currentIsGenerated = $false
+            $groupIsGenerated = $false
             if ($ScopeKind -eq 'Group') {
                 # --- Determine the current and target scope group names (same name rule as New-RBAC4AppEntry).
                 # A HybridMailEnabledSecurityGroup is on-prem/hybrid-synced: its name is referenced, never generated.
                 if ($PSBoundParameters.ContainsKey('AccessGroupName')) {
-                    $currentGroup = $AccessGroupName
+                    $identity = Resolve-RBAC4AppScopeGroupIdentity -AccessGroupType $AccessGroupType -Name $AccessGroupName
+                    $currentGroup = $identity.Name
+                    $currentIsGenerated = $identity.Changed
                 }
                 elseif ($AccessGroupType -eq 'HybridMailEnabledSecurityGroup') {
                     throw "-AccessGroupName is required when -AccessGroupType is HybridMailEnabledSecurityGroup."
                 }
                 else {
+                    $currentIsGenerated = $true
                     $currentGroup = Get-RBAC4AppScopeGroupName -Prefix $GroupPrefix -DisplayName $sp.DisplayName -AppId $sp.AppId
                 }
 
@@ -447,28 +458,41 @@ function Set-RBAC4AppEntry {
                 }
 
                 if ($PSBoundParameters.ContainsKey('NewGroupName')) {
-                    $targetGroup = if ($AccessGroupType -eq 'HybridMailEnabledSecurityGroup') { $NewGroupName } else { Format-RBAC4AppSafeName -Value $NewGroupName -MaxLength $script:RBAC4AppNameMaxLength.Group }
+                    $identity = Resolve-RBAC4AppScopeGroupIdentity -AccessGroupType $AccessGroupType -Name $NewGroupName
+                    $targetGroup = $identity.Name
+                    $groupIsGenerated = $identity.Changed
                 }
                 elseif ($PSBoundParameters.ContainsKey('NewGroupPrefix')) {
                     if ($AccessGroupType -eq 'HybridMailEnabledSecurityGroup') {
                         throw "-NewGroupPrefix cannot be used with -AccessGroupType HybridMailEnabledSecurityGroup; on-prem/hybrid-synced group names are referenced, not generated. Use -NewGroupName with an existing group."
                     }
+                    $groupIsGenerated = $true
                     $targetGroup = Get-RBAC4AppScopeGroupName -Prefix $NewGroupPrefix -DisplayName $sp.DisplayName -AppId $sp.AppId
                 }
                 else {
                     $targetGroup = $currentGroup
+                    $groupIsGenerated = $currentIsGenerated
                 }
                 $result.CurrentGroupName = $currentGroup
                 $result.TargetGroupName  = $targetGroup
                 $result.GroupChanged     = ($targetGroup -ne $currentGroup)
+            }
 
+            # --- Stop before any change when a generated name already belongs to another application.
+            # Without this, re-scoping by name would move that application's assignment.
+            $collisionArgs = @{
+                Application    = $sp
+                AssignmentName = @(foreach ($r in $rolesNormalized) {
+                        Get-RBAC4AppRoleAssignmentName -ShortRoleName $shortRoleMap[$r] -DisplayName $sp.DisplayName -AppId $sp.AppId
+                    })
+            }
+            if ($groupIsGenerated) { $collisionArgs.GroupName = $targetGroup }
+            if (-not $ManagementScopeName -and ($groupIsGenerated -or -not $isDirectGroup)) { $collisionArgs.ManagementScopeName = $scopeName }
+            Assert-RBAC4AppNoNameCollision @collisionArgs
+
+            if ($ScopeKind -eq 'Group') {
                 # --- Ensure the target scope group exists (delegated to New-RBAC4AppScopeGroup; read per type).
-                $group = switch ($AccessGroupType) {
-                    'CloudMailEnabledSecurityGroup' { Get-DistributionGroup -Identity $targetGroup -ErrorAction SilentlyContinue }
-                    'DistributionList'              { Get-DistributionGroup -Identity $targetGroup -ErrorAction SilentlyContinue }
-                    'HybridMailEnabledSecurityGroup' { Get-Recipient -Identity $targetGroup -ErrorAction SilentlyContinue }
-                    default                    { Get-UnifiedGroup -Identity $targetGroup -ErrorAction SilentlyContinue }
-                }
+                $group = Get-RBAC4AppScopeGroup -AccessGroupType $AccessGroupType -Name $targetGroup
                 if ($group -and $AccessGroupType -eq 'HybridMailEnabledSecurityGroup' -and
                     ([string]$group.RecipientTypeDetails -notin $script:RBAC4AppSecurityGroupRecipientTypes)) {
                     throw "Recipient '$targetGroup' was found, but is of type '$([string]$group.RecipientTypeDetails)'. -AccessGroupType HybridMailEnabledSecurityGroup requires a mail-enabled security group ($($script:RBAC4AppSecurityGroupRecipientTypes -join ' or '))."
@@ -538,10 +562,10 @@ function Set-RBAC4AppEntry {
                 # the "already present" check below and to seed MembersFinal, reused rather than
                 # re-queried after any additions (EXO reads can lag writes).
                 $existingLinks = if ($AccessGroupType -eq 'M365Group') {
-                    @(Get-UnifiedGroupLinks -Identity $targetGroup -LinkType Members -ErrorAction SilentlyContinue)
+                    @(Get-UnifiedGroupLinks -Identity $targetGroup -LinkType Members -ResultSize Unlimited -ErrorAction SilentlyContinue)
                 }
                 else {
-                    @(Get-DistributionGroupMember -Identity $targetGroup -ErrorAction SilentlyContinue)
+                    @(Get-DistributionGroupMember -Identity $targetGroup -ResultSize Unlimited -ErrorAction SilentlyContinue)
                 }
                 $existingMemberIdentities = @($existingLinks | ForEach-Object {
                         if ($_.PrimarySmtpAddress) { [string]$_.PrimarySmtpAddress } else { [string]$_.Name }
@@ -604,24 +628,26 @@ function Set-RBAC4AppEntry {
                         }
 
                         if ($PSCmdlet.ShouldProcess("$AccessGroupType $targetGroup", "Add member $needle")) {
-                            if ($AccessGroupType -in $script:RBAC4AppDistributionGroupTypes) {
-                                Add-DistributionGroupMember -Identity $targetGroup -Member $needle -BypassSecurityGroupManagerCheck -ErrorAction Stop
+                            # One failed member is recorded and must not stop the others or the role assignments.
+                            try {
+                                $outcome = Add-RBAC4AppScopeGroupMember -AccessGroupType $AccessGroupType -GroupName $targetGroup -Member $needle
+                                if ($outcome -eq 'AlreadyPresent') { $result.MembersAlreadyPresent += $needle }
+                                else { $result.MembersAdded += $needle }
+                                $linkAddresses += $needle
                             }
-                            else {
-                                Add-UnifiedGroupLinks -Identity $targetGroup -LinkType Members -Links $needle -ErrorAction Stop
+                            catch {
+                                $result.Errors += "Failed to add member '$needle' to '$targetGroup': $($_.Exception.Message)"
                             }
-                            $result.MembersAdded += $needle
                         }
                     }
                 }
 
-                $result.MembersFinal = @($existingMemberIdentities + $result.MembersAdded | Select-Object -Unique)
+                $result.MembersFinal = @($existingMemberIdentities + $result.MembersAlreadyPresent + $result.MembersAdded | Select-Object -Unique)
             }
 
             # --- ManagementScope: ensure the management scope exists with the desired filter (created
             # when missing, updated when its filter drifted - e.g. after a group change). Same name
             # across group changes: the scope is re-pointed rather than the assignments re-created.
-            $scopeName = Get-RBAC4AppManagementScopeName -DisplayName $sp.DisplayName -Prefix $ManagementScopePrefix -Name $ManagementScopeName -AppId $sp.AppId
             $scopeOk = $false
             if ($isDirectGroup) {
                 # Direct group binding needs no management scope; the assignments can only be bound
@@ -659,18 +685,9 @@ function Set-RBAC4AppEntry {
             $bindingTarget = if ($isDirectGroup) { "group '$targetGroup'" } else { "management scope '$scopeName'" }
 
             # --- Role assignments: ensure one per role, bound to the target group or management scope.
-            $rolesNormalized = foreach ($r in @($Role)) { ConvertTo-RBAC4AppRoleName -Role $r }
-            $result.RolesNormalized = @($rolesNormalized)
-
             $rolesAllSatisfied = $true
             foreach ($roleItem in $rolesNormalized) {
                 $shortRoleName = $shortRoleMap[$roleItem]
-                if (-not $shortRoleName) {
-                    $result.Warnings += "Role '$roleItem' is not a recognized application role; skipping its assignment."
-                    $rolesAllSatisfied = $false
-                    continue
-                }
-
                 $rbacName = Get-RBAC4AppRoleAssignmentName -ShortRoleName $shortRoleName -DisplayName $sp.DisplayName -AppId $sp.AppId
 
                 try {
@@ -682,7 +699,16 @@ function Set-RBAC4AppEntry {
                     }
                     $targetState = if ($isDirectGroup) { 'LegacyGroup' } else { 'Target' }
 
-                    if ($existing -and $scopeState.State -eq $targetState) {
+                    if ($existing -and $false -eq $existing.Enabled) {
+                        # Someone switched this access off. Leave it alone: re-scoping can fall back to
+                        # remove + recreate, which would switch it on again.
+                        $disabledMsg = "Role assignment '$rbacName' is disabled and was left unchanged. To use it, run Set-ManagementRoleAssignment -Identity '$rbacName' -Enabled `$true, then re-run Set-RBAC4AppEntry."
+                        $result.Warnings += $disabledMsg
+                        Write-Warning -Message $disabledMsg
+                        $result.RoleAssignmentsDisabled += $rbacName
+                        $rolesAllSatisfied = $false
+                    }
+                    elseif ($existing -and $scopeState.State -eq $targetState) {
                         # Already in desired state.
                         $result.RoleAssignmentsUnchanged += $rbacName
                     }
@@ -700,9 +726,14 @@ function Set-RBAC4AppEntry {
                                 Set-ManagementRoleAssignment -Identity $rbacName @scopeArgs -Confirm:$false -ErrorAction Stop
                             }
                             catch {
+                                # Remove + recreate interrupts the application's access, so only when
+                                # Exchange Online cannot change the scope in place. Any other failure
+                                # (throttling, lost session) leaves the assignment as it is.
+                                $unsupported = $_.Exception -is [System.Management.Automation.ParameterBindingException] -or
+                                    $_.Exception.Message -match "not supported|unsupported|isn.t supported|can.t be (changed|modified)|cannot be (changed|modified)"
+                                if (-not $unsupported) { throw "could not re-scope it; it was left unchanged. $($_.Exception.Message)" }
                                 Write-Verbose -Message ("Set-ManagementRoleAssignment failed for '{0}' ({1}); removing and recreating it." -f $rbacName, $_.Exception.Message)
-                                Remove-ManagementRoleAssignment -Identity $rbacName -Confirm:$false -ErrorAction Stop
-                                $null = New-ManagementRoleAssignment -App $sp.Id -Role $roleItem @scopeArgs -Name $rbacName -ErrorAction Stop
+                                Update-RBAC4AppRoleAssignmentScope -Assignment $existing -App $sp.Id -Role $roleItem -ScopeArgument $scopeArgs
                             }
                             $result.RoleAssignmentsRescoped += $rbacName
                         }

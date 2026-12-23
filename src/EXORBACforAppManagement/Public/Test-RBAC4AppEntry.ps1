@@ -225,6 +225,8 @@ function Test-RBAC4AppEntry {
             throw "-ScopeFilter is required when -ScopeKind is Filter."
         }
 
+        $rolesNormalized = @(Resolve-RBAC4AppRoleList -Role $Role)
+
         $assignmentScopeInfo = Resolve-RBAC4AppAssignmentScope -ScopeKind $ScopeKind -AssignmentScope $AssignmentScope -BoundParameters $PSBoundParameters
         $AssignmentScope = $assignmentScopeInfo.AssignmentScope
         $isDirectGroup = $AssignmentScope -eq 'RecipientGroupScope'
@@ -262,6 +264,7 @@ function Test-RBAC4AppEntry {
             RoleAssignmentsMissing  = @()
             RoleAssignmentsLegacyScoped = @()
             RoleAssignmentsManagementScoped = @()
+            RoleAssignmentsDisabled         = @()
             MembersExpected         = @()
             MembersPresent          = @()
             MembersMissing          = @()
@@ -331,54 +334,52 @@ function Test-RBAC4AppEntry {
             $umGroupName = $null
             $group = $null
             if ($ScopeKind -eq 'Group') {
-            #REINDENT-START
-            if ($PSBoundParameters.ContainsKey('AccessGroupName')) {
-                $umGroupName = $AccessGroupName
-            }
-            elseif ($AccessGroupType -eq 'HybridMailEnabledSecurityGroup') {
-                throw "-AccessGroupName is required when -AccessGroupType is HybridMailEnabledSecurityGroup."
-            }
-            else {
-                $umGroupName = Get-RBAC4AppScopeGroupName -Prefix $GroupPrefix -DisplayName $sp.DisplayName -AppId $sp.AppId
-            }
-            $result.ScopeGroupName = $umGroupName
-            # Pre-0.9.0 guard: with the defaults, an app that still has its 'UDLRAo1P-*' list (the
-            # default before 0.9.0) but no 'USRACo1P-*' group is checked against the wrong group.
-            $legacyGroup = Get-RBAC4AppLegacyScopeGroupName -BoundParameters $PSBoundParameters -AccessGroupType $AccessGroupType -CurrentGroupName $umGroupName -DisplayName $sp.DisplayName -AppId $sp.AppId
-            if ($legacyGroup) {
-                $result.LegacyGroupName = $legacyGroup
-                $legacyMsg = "Scope group '$legacyGroup' (a DistributionList, the default before 0.9.0) exists for this application but '$umGroupName' does not; this run checked '$umGroupName'. Re-run with -AccessGroupType DistributionList to validate the existing list."
-                $result.Warnings += $legacyMsg
-                Write-Warning -Message $legacyMsg
-            }
-            $group = switch ($AccessGroupType) {
-                'CloudMailEnabledSecurityGroup' { Get-DistributionGroup -Identity $umGroupName -ErrorAction SilentlyContinue }
-                'DistributionList'              { Get-DistributionGroup -Identity $umGroupName -ErrorAction SilentlyContinue }
-                'HybridMailEnabledSecurityGroup' { Get-Recipient -Identity $umGroupName -ErrorAction SilentlyContinue }
-                default                    { Get-UnifiedGroup -Identity $umGroupName -ErrorAction SilentlyContinue }
-            }
-            if ($group -and $AccessGroupType -eq 'HybridMailEnabledSecurityGroup' -and
-                ([string]$group.RecipientTypeDetails -notin $script:RBAC4AppSecurityGroupRecipientTypes)) {
-                # Found, but not a mail-enabled security group: not a valid scope source.
-                $result.Missing += "$AccessGroupType '$umGroupName' (wrong recipient type '$([string]$group.RecipientTypeDetails)')"
-            }
-            elseif ($group) {
-                $result.ScopeGroupExists = $true
-                # Send restriction: checked for module-managed groups only (never a hybrid group). A
-                # group that can still receive mail is a warning, not a missing component.
-                if ($AccessGroupType -in $script:RBAC4AppCreatableGroupTypes) {
-                    $result.SendRestricted = Test-RBAC4AppScopeGroupSendRestriction -Group $group
-                    if ($result.SendRestricted -eq $false) {
-                        $sendMsg = Get-RBAC4AppSendRestrictionWarning -Name $umGroupName
-                        $result.Warnings += $sendMsg
-                        Write-Warning -Message $sendMsg
+                if ($PSBoundParameters.ContainsKey('AccessGroupName')) {
+                    $umGroupName = (Resolve-RBAC4AppScopeGroupIdentity -AccessGroupType $AccessGroupType -Name $AccessGroupName).Name
+                }
+                elseif ($AccessGroupType -eq 'HybridMailEnabledSecurityGroup') {
+                    throw "-AccessGroupName is required when -AccessGroupType is HybridMailEnabledSecurityGroup."
+                }
+                else {
+                    $umGroupName = Get-RBAC4AppScopeGroupName -Prefix $GroupPrefix -DisplayName $sp.DisplayName -AppId $sp.AppId
+                }
+                $result.ScopeGroupName = $umGroupName
+                # Pre-0.9.0 guard: with the defaults, an app that still has its 'UDLRAo1P-*' list (the
+                # default before 0.9.0) but no 'USRACo1P-*' group is checked against the wrong group.
+                $legacyGroup = Get-RBAC4AppLegacyScopeGroupName -BoundParameters $PSBoundParameters -AccessGroupType $AccessGroupType -CurrentGroupName $umGroupName -DisplayName $sp.DisplayName -AppId $sp.AppId
+                if ($legacyGroup) {
+                    $result.LegacyGroupName = $legacyGroup
+                    $legacyMsg = "Scope group '$legacyGroup' (a DistributionList, the default before 0.9.0) exists for this application but '$umGroupName' does not; this run checked '$umGroupName'. Re-run with -AccessGroupType DistributionList to validate the existing list."
+                    $result.Warnings += $legacyMsg
+                    Write-Warning -Message $legacyMsg
+                }
+                $group = switch ($AccessGroupType) {
+                    'CloudMailEnabledSecurityGroup' { Get-DistributionGroup -Identity $umGroupName -ErrorAction SilentlyContinue }
+                    'DistributionList'              { Get-DistributionGroup -Identity $umGroupName -ErrorAction SilentlyContinue }
+                    'HybridMailEnabledSecurityGroup' { Get-Recipient -Identity $umGroupName -ErrorAction SilentlyContinue }
+                    default                    { Get-UnifiedGroup -Identity $umGroupName -ErrorAction SilentlyContinue }
+                }
+                if ($group -and $AccessGroupType -eq 'HybridMailEnabledSecurityGroup' -and
+                    ([string]$group.RecipientTypeDetails -notin $script:RBAC4AppSecurityGroupRecipientTypes)) {
+                    # Found, but not a mail-enabled security group: not a valid scope source.
+                    $result.Missing += "$AccessGroupType '$umGroupName' (wrong recipient type '$([string]$group.RecipientTypeDetails)')"
+                }
+                elseif ($group) {
+                    $result.ScopeGroupExists = $true
+                    # Send restriction: checked for module-managed groups only (never a hybrid group). A
+                    # group that can still receive mail is a warning, not a missing component.
+                    if ($AccessGroupType -in $script:RBAC4AppCreatableGroupTypes) {
+                        $result.SendRestricted = Test-RBAC4AppScopeGroupSendRestriction -Group $group
+                        if ($result.SendRestricted -eq $false) {
+                            $sendMsg = Get-RBAC4AppSendRestrictionWarning -Name $umGroupName
+                            $result.Warnings += $sendMsg
+                            Write-Warning -Message $sendMsg
+                        }
                     }
                 }
-            }
-            else {
-                $result.Missing += "$AccessGroupType '$umGroupName'"
-            }
-            #REINDENT-END
+                else {
+                    $result.Missing += "$AccessGroupType '$umGroupName'"
+                }
             }
 
             # --- Exchange Online service principal pointer existence (matched by AppId, then name).
@@ -439,34 +440,34 @@ function Test-RBAC4AppEntry {
             }
 
             # --- Role assignment existence, by the deterministic name New-RBAC4AppEntry builds.
-            $rolesNormalized = foreach ($r in @($Role)) { ConvertTo-RBAC4AppRoleName -Role $r }
             $result.RolesExpected = @($rolesNormalized)
-            $assigneeNeedles = @($sp.DisplayName, ("{0}_SP" -f $sp.DisplayName), $sp.AppId, $resolvedSpObjectId) | Where-Object { $_ }
+            $application = [pscustomobject]@{ AppId = $sp.AppId; Id = $resolvedSpObjectId; DisplayName = $sp.DisplayName }
+            $spIndex = Get-RBAC4AppServicePrincipalIndex
 
             foreach ($roleItem in $rolesNormalized) {
                 $shortRoleName = $shortRoleMap[$roleItem]
-                if (-not $shortRoleName) {
-                    $result.Warnings += "Role '$roleItem' is not a recognized application role; skipping its assignment check."
-                    continue
-                }
-
                 $expectedName = Get-RBAC4AppRoleAssignmentName -ShortRoleName $shortRoleName -DisplayName $sp.DisplayName -AppId $sp.AppId
                 $result.RoleAssignmentsExpected += $expectedName
 
                 $assignment = Get-ManagementRoleAssignment -Identity $expectedName -ErrorAction SilentlyContinue
                 $assignmentMatches = $false
                 $assignmentLegacy = $false
+                $assignmentDisabled = $false
                 $assignmentManagementScoped = $false
                 $targetState = if ($isDirectGroup) { 'LegacyGroup' } else { 'Target' }
                 foreach ($candidate in @($assignment | Where-Object { $_ })) {
-                    $assignee = [string]$candidate.RoleAssigneeName
-                    $assigneeMatches = $false
-                    foreach ($n in $assigneeNeedles) {
-                        if ($assignee -and $assignee -like "*$n*") { $assigneeMatches = $true; break }
+                    if ([string]$candidate.Role -ne $roleItem) { continue }
+                    if (-not (Test-RBAC4AppAssignmentOwner -Assignment $candidate -Application $application -Index $spIndex)) {
+                        $foreignMsg = "Role assignment '$expectedName' exists but is assigned to '$([string]$candidate.RoleAssigneeName)', not to this application."
+                        $result.Warnings += $foreignMsg
+                        Write-Warning -Message $foreignMsg
+                        continue
                     }
-
-                    if (([string]$candidate.Role -ne $roleItem) -or -not $assigneeMatches) { continue }
                     $state = (Get-RBAC4AppAssignmentScopeState -Assignment $candidate -ManagementScopeName $scopeName -LegacyGroupName $umGroupName).State
+                    if ($false -eq $candidate.Enabled) {
+                        $assignmentDisabled = $true
+                        continue
+                    }
                     if ($state -eq $targetState) {
                         $assignmentMatches = $true
                         break
@@ -477,6 +478,11 @@ function Test-RBAC4AppEntry {
 
                 if ($assignmentMatches) {
                     $result.RoleAssignmentsFound += $expectedName
+                }
+                elseif ($assignmentDisabled) {
+                    $result.RoleAssignmentsMissing += $expectedName
+                    $result.RoleAssignmentsDisabled += $expectedName
+                    $result.Missing += "Role assignment '$expectedName' ($roleItem) exists but is disabled, so it grants no access"
                 }
                 elseif ($assignmentLegacy -and -not $isDirectGroup) {
                     $result.RoleAssignmentsMissing += $expectedName
@@ -505,10 +511,10 @@ function Test-RBAC4AppEntry {
 
                 if ($result.ScopeGroupExists) {
                     $links = if ($AccessGroupType -eq 'M365Group') {
-                        @(Get-UnifiedGroupLinks -Identity $umGroupName -LinkType Members -ErrorAction SilentlyContinue)
+                        @(Get-UnifiedGroupLinks -Identity $umGroupName -LinkType Members -ResultSize Unlimited -ErrorAction SilentlyContinue)
                     }
                     else {
-                        @(Get-DistributionGroupMember -Identity $umGroupName -ErrorAction SilentlyContinue)
+                        @(Get-DistributionGroupMember -Identity $umGroupName -ResultSize Unlimited -ErrorAction SilentlyContinue)
                     }
                     $linkAddresses = @($links | ForEach-Object { [string]$_.PrimarySmtpAddress; [string]$_.Name } | Where-Object { $_ })
 

@@ -16,9 +16,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Check that the tag matches the module version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $version = (Import-PowerShellDataFile './src/EXORBACforAppManagement/EXORBACforAppManagement.psd1').ModuleVersion
+          if ($env:RELEASE_TAG -ne "v$version") {
+            throw "Tag '$env:RELEASE_TAG' does not match ModuleVersion '$version'. Update the manifest and the changelog, then tag v$version."
+          }
+
       - name: Build, analyze, and test
         shell: pwsh
-        run: ./build.ps1 -Task All
+        run: ./src/build.ps1 -Task All
 
       - name: Package module
         shell: pwsh

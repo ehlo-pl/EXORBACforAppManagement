@@ -92,6 +92,9 @@ function Write-RBAC4AppConfigFile {
         [System.IO.Path]::GetExtension($Path)
     )
 
+    # .NET file calls resolve relative paths against the process folder, not the current location.
+    $Path = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($(if ($Path) { $Path } else { (Get-Location).Path }))
+
     if ($pathIsFile) {
         $targetPath = [System.IO.Path]::ChangeExtension($Path, $extension)
         $serialized = if ($items.Count -gt 1) {
@@ -110,7 +113,7 @@ function Write-RBAC4AppConfigFile {
         return
     }
 
-    $directory = if ($Path) { $Path } else { (Get-Location).Path }
+    $directory = $Path
     $usedNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($item in $items) {
         $name = $item.SafeName

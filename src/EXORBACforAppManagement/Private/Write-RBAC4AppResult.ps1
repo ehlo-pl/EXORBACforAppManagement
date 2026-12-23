@@ -26,7 +26,26 @@ function Write-RBAC4AppResult {
 
     $errors = @($Result['Errors'] | Where-Object { $_ })
     if ($FailOnError -and $errors.Count -gt 0) {
-        $identity = @($Result['ResolvedDisplay'], $Result['IdentityInput'], $Result['Path']) |
+        Write-RBAC4AppOperationError -Summary $summary -Cmdlet $Cmdlet
+    }
+}
+
+function Write-RBAC4AppOperationError {
+    # The -FailOnError error record for one summary that carries Errors. Separate from
+    # Write-RBAC4AppResult so Invoke-RBAC4AppConfig can report the entries of an array file after all
+    # of them were processed.
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [psobject] $Summary,
+
+        [Parameter(Mandatory)]
+        [System.Management.Automation.PSCmdlet] $Cmdlet
+    )
+
+    $errors = @($Summary.Errors | Where-Object { $_ })
+    if ($errors.Count -gt 0) {
+        $identity = @($Summary.ResolvedDisplay, $Summary.IdentityInput, $Summary.Path) |
             Where-Object { $_ } | Select-Object -First 1
         $message = "{0} reported {1} error(s){2}: {3}" -f $Cmdlet.MyInvocation.MyCommand.Name, $errors.Count,
             $(if ($identity) { " for '$identity'" } else { '' }), ($errors -join '; ')
@@ -34,7 +53,7 @@ function Write-RBAC4AppResult {
             [System.InvalidOperationException]::new($message),
             'RBAC4AppOperationFailed',
             [System.Management.Automation.ErrorCategory]::NotSpecified,
-            $summary)
+            $Summary)
         $Cmdlet.WriteError($record)
     }
 }

@@ -10,9 +10,13 @@
   `RbacScope.Members` and `RbacScope.BootstrapMember` values are preserved as overrides. The
   `Metadata` section is the exception: it is always written with every property, empty as `""`.
 - `Metadata` is descriptive only. It is returned to the caller but does not affect provisioning.
+- YAML files may be written by hand, using a subset of YAML: plain, `'single'` or `"double"` quoted
+  values, `[a, b]` or `- item` lists, and `#` comments. Multi-line values, anchors and other syntax,
+  and unknown or repeated keys, are rejected with the line number. JSON files are not checked for
+  unknown keys.
 - Only the current schema version is supported. A file that names another `SchemaVersion` is
   rejected by `Invoke-RBAC4AppConfig` and by `New-RBAC4AppConfig -Repository`, and skipped by
-  `utils/Export-RBAC4AppStateReport.ps1`; no older layout is read. Re-generate older files.
+  `src/utils/Export-RBAC4AppStateReport.ps1`; no older layout is read. Re-generate older files.
 
 ## Current version
 

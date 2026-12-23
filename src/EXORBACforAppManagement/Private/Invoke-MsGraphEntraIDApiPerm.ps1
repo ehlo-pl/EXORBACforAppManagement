@@ -103,7 +103,7 @@ function Invoke-MsGraphEntraIDApiPerm {
             $appSp = $appSpCache[$appId]
             if ($appSp) {
                 try {
-                    $grants = @(Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $appSp.Id -ErrorAction Stop)
+                    $grants = @(Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $appSp.Id -All -ErrorAction Stop)
                     foreach ($grant in $grants) {
                         if ([string]$grant.ResourceId -ne [string]$graphSp.Id -or -not $grant.AppRoleId) { continue }
                         $role = @($graphSp.AppRoles) |

@@ -306,7 +306,7 @@ Only `SchemaVersion: "4.4"` is supported, everywhere. `Invoke-RBAC4AppConfig` re
 any other version with an error pointing back at `New-RBAC4AppConfig` (or
 `Get-RBAC4AppEntry | Export-RBAC4AppConfig` / `Convert-ApplicationAccessPolicyToRBAC`) to regenerate
 it; `New-RBAC4AppConfig -Repository` refuses a state file that names another version; and
-`utils/Export-RBAC4AppStateReport.ps1` skips such a file with a warning. No key or default of an
+`src/utils/Export-RBAC4AppStateReport.ps1` skips such a file with a warning. No key or default of an
 older layout is read any more (a top-level `GeneratedAt`/`TenantId`, `Metadata.NetworkAccessIPRange`,
 version-dependent defaults).
 
@@ -594,7 +594,10 @@ New-RBAC4AppEntry -RegisteredAppName 'Contoso Mail App' -AccessGroupType HybridM
 `CloudMailEnabledSecurityGroup` or `DistributionList`.
 
 Returns a summary `[pscustomobject]` (resolved identity, group name, normalized roles, assignment
-names, `Warnings`, `Errors`) and also exports it to `$env:TEMP\<name>_<timestamp>_<8 hex>.clixml`. If that export fails, the summary carries a warning.
+names, `Warnings`, `Errors`) and writes no file. To keep a copy, pass
+`-SummaryPath <folder>` (also on `Invoke-RBAC4AppConfig`): it is saved there as
+`<name>_<timestamp>_<8 hex>.clixml`. The file holds tenant and mailbox details, so choose a suitable
+folder. If the export fails, the summary carries a warning.
 
 #### Automation / CI usage (`-FailOnError`)
 
@@ -833,7 +836,7 @@ group creation, member addition, EXO service principal registration, and managem
 assignments — without calling any Microsoft Graph cmdlet.
 
 Returns the same summary object shape as `New-RBAC4AppEntry` (`ResolvedDisplay`, `AppId`,
-`SpObjectId`, `ScopeGroupName`, `RolesNormalized`, `RoleAssignmentsName`, `MembersAdded`,
+`SpObjectId`, `ScopeGroupName`, `RolesNormalized`, `RoleAssignmentsName`, `MembersAdded`, `MembersAlreadyPresent`,
 `MembersFinal`, `Warnings`, `Errors`).
 
 ```powershell
@@ -859,28 +862,31 @@ src/EXORBACforAppManagement/
   Public/                        # 15 exported functions (see table above)
   Private/                       # Format-RBAC4AppSafeName, ConvertTo-RBAC4AppRoleName, ConvertTo/From-RBAC4AppYaml,
                                  # ConvertTo/From-RBAC4AppRecipientFilter, Get-RBAC4AppManagementScopeName, ...
-tests/                           # Pester v5 tests
-build.ps1                        # Init / Clean / Analyze / Test / Build
-PSScriptAnalyzerSettings.psd1    # analyzer config (build fails only on Error severity)
-.github/workflows/ci.yml         # CI: ./build.ps1 -Task All on ubuntu-latest
+src/tests/                       # Pester v5 tests
+src/utils/                       # helper scripts (not part of the built module)
+src/build.ps1                    # Init / Clean / Analyze / Test / Build
+src/PSScriptAnalyzerSettings.psd1 # analyzer config (build fails only on Error severity)
+.github/workflows/ci.yml         # CI: ./src/build.ps1 -Task All on ubuntu-latest
 .github/workflows/release.yml    # Release on v* tag -> GitHub release with module zip
-CHANGELOG.md                     # version history
+docs/CHANGELOG.md                # version history
+docs/code-review/                # code review reports
+.github/SECURITY.md              # security policy
 ```
 
 ## Build & test
 
-`build.ps1` is the entry point for all quality gates (CI runs `./build.ps1 -Task All`):
+`src/build.ps1` is the entry point for all quality gates (CI runs `./src/build.ps1 -Task All`):
 
 ```powershell
-./build.ps1                 # All: Init, Clean, Analyze, Test, Build
-./build.ps1 -Task Test      # run the Pester suite only
-./build.ps1 -Task Analyze   # run PSScriptAnalyzer only
+./src/build.ps1                 # All: Init, Clean, Analyze, Test, Build
+./src/build.ps1 -Task Test      # run the Pester suite only
+./src/build.ps1 -Task Analyze   # run PSScriptAnalyzer only
 ```
 
 - **Init** installs Pester (>= 5) and PSScriptAnalyzer if missing.
 - **Analyze** runs PSScriptAnalyzer over `src`; fails only on Error-severity findings.
 - **Test** runs Pester, writes `testResults.xml` (NUnit) and `coverage.xml` (JaCoCo), and fails below `-CoverageThreshold` percent code coverage (default 90). Run
-  `./utils/Show-CoverageGaps.ps1` afterwards to list the files and line numbers the tests miss.
+  `./src/utils/Show-CoverageGaps.ps1` afterwards to list the files and line numbers the tests miss.
 - **Build** assembles the module into `output/<version>/EXORBACforAppManagement` and validates the manifest.
 
 Tests mock the Graph/EXO cmdlets, so the suite runs without those modules installed (this is what
@@ -888,7 +894,7 @@ CI does on `ubuntu-latest`).
 
 ## Releasing
 
-Bump `ModuleVersion` in the manifest, add a [`CHANGELOG.md`](CHANGELOG.md) entry, then push a
+Bump `ModuleVersion` in the manifest, add a [`docs/CHANGELOG.md`](docs/CHANGELOG.md) entry, then push a
 matching tag:
 
 ```powershell

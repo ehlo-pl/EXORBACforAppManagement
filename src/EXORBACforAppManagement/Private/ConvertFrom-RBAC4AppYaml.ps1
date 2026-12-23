@@ -1,48 +1,78 @@
 function ConvertFrom-RBAC4AppYaml {
+    # Reads the YAML config schema (docs/SCHEMA.md): top-level sections holding scalars and lists of
+    # scalars. State files are written by hand, so the common YAML forms are supported - plain,
+    # single- and double-quoted scalars, block and [flow] lists, trailing comments - and everything
+    # else fails with its line number. Nothing is skipped silently: an ignored line could mean a
+    # wrong role or an empty member list.
     param(
         [Parameter(Mandatory)]
         [string] $Content,
 
         # Return the values exactly as written in the file (absent keys stay '' / empty lists, and
         # Members/BootstrapMember are only present when the file has them) instead of completing
-        # them with defaults. Used by utils/Export-RBAC4AppStateReport.ps1.
+        # them with defaults. Unknown keys are warnings instead of errors. Used by
+        # src/utils/Export-RBAC4AppStateReport.ps1.
         [switch] $Raw
     )
 
-    function ConvertFrom-RBAC4AppYamlScalar {
-        param(
-            [AllowNull()]
-            [string] $Value
-        )
-
-        $text = if ($null -eq $Value) { '' } else { $Value.Trim() }
-        if ($text.Length -ge 2 -and $text[0] -eq '"' -and $text[$text.Length - 1] -eq '"') {
-            $inner = $text.Substring(1, $text.Length - 2)
+    # Reads one scalar at the start of -Text: { Value; Rest }. -InList also ends a plain scalar at
+    # ',' or ']'.
+    function Read-RBAC4AppYamlScalar([string] $Text, [int] $LineNumber, [switch] $InList) {
+        $text = $Text.TrimStart()
+        if ($text.StartsWith('"')) {
             $builder = [System.Text.StringBuilder]::new()
-            for ($i = 0; $i -lt $inner.Length; $i++) {
-                $ch = $inner[$i]
-                if ($ch -eq '\' -and ($i + 1) -lt $inner.Length) {
+            for ($i = 1; $i -lt $text.Length; $i++) {
+                if ($text[$i] -eq '"') { return @{ Value = $builder.ToString(); Rest = $text.Substring($i + 1) } }
+                if ($text[$i] -eq '\' -and ($i + 1) -lt $text.Length) {
                     $i++
-                    $next = $inner[$i]
-                    switch ($next) {
-                        '"'  { [void]$builder.Append('"') }
-                        '\'  { [void]$builder.Append('\') }
-                        'n'  { [void]$builder.Append("`n") }
-                        'r'  { [void]$builder.Append("`r") }
-                        't'  { [void]$builder.Append("`t") }
-                        default { [void]$builder.Append($next) }
-                    }
+                    $escaped = switch -CaseSensitive ([string]$text[$i]) { 'n' { "`n" } 'r' { "`r" } 't' { "`t" } default { $_ } }
+                    [void]$builder.Append($escaped)
                 }
-                else {
-                    [void]$builder.Append($ch)
-                }
+                else { [void]$builder.Append($text[$i]) }
             }
-            return $builder.ToString()
+            throw "Line ${LineNumber}: missing closing double quote."
         }
-
-        return $text.Trim('"').Trim("'")
+        if ($text.StartsWith("'")) {
+            if ($text -notmatch "^'((?:[^']|'')*)'(.*)$") { throw "Line ${LineNumber}: missing closing single quote." }
+            return @{ Value = $Matches[1].Replace("''", "'"); Rest = $Matches[2] }
+        }
+        if ($text -match '^[|>&*!%@`{}\[\]]') {
+            throw "Line ${LineNumber}: unsupported YAML syntax at '$text'. Put the value in quotes if it is meant literally."
+        }
+        $length = $text.Length
+        for ($i = 0; $i -lt $text.Length; $i++) {
+            if ($InList -and $text[$i] -in @([char]',', [char]']')) { $length = $i; break }
+            # A comment; the whitespace before it stays in Rest.
+            if ($text[$i] -eq '#' -and $i -eq 0) { return @{ Value = ''; Rest = '' } }
+            if ($text[$i] -eq '#' -and [char]::IsWhiteSpace($text[$i - 1])) { $length = $i - 1; break }
+        }
+        $value = $text.Substring(0, $length).Trim()
+        if ($value -cin @('~', 'null')) { $value = '' }
+        @{ Value = $value; Rest = $text.Substring($length) }
     }
 
+    function Assert-RBAC4AppYamlLineEnd([string] $Rest, [int] $LineNumber) {
+        if ($Rest -notmatch '^\s*$|^\s+#') { throw "Line ${LineNumber}: unexpected text after the value: '$($Rest.Trim())'." }
+    }
+
+    function Read-RBAC4AppYamlFlowList([string] $Text, [int] $LineNumber) {
+        $items = [System.Collections.Generic.List[string]]::new()
+        $rest = $Text.TrimStart().Substring(1)
+        while ($true) {
+            $rest = $rest.TrimStart()
+            if ($rest.StartsWith(']')) {
+                Assert-RBAC4AppYamlLineEnd $rest.Substring(1) $LineNumber
+                return , $items
+            }
+            $item = Read-RBAC4AppYamlScalar $rest $LineNumber -InList
+            $rest = $item.Rest.TrimStart()
+            if (-not $item.Value -or $rest -notmatch '^[,\]]') { throw "Line ${LineNumber}: invalid list; expected [item, item] on one line." }
+            $items.Add($item.Value)
+            if ($rest.StartsWith(',')) { $rest = $rest.Substring(1) }
+        }
+    }
+
+    $newList = { , [System.Collections.Generic.List[string]]::new() }
     $config = [pscustomobject]@{
         SchemaVersion = ''
         Application   = [pscustomobject]@{
@@ -52,19 +82,19 @@ function ConvertFrom-RBAC4AppYaml {
             TenantId    = ''
         }
         Rbac          = [pscustomobject]@{
-            Roles           = [System.Collections.Generic.List[string]]::new()
+            Roles           = & $newList
             ChangeReference = ''
         }
         RbacScope     = [pscustomobject]@{
             AccessGroupType = ''
             GroupPrefix     = ''
             AccessGroupName = ''
-            ManagedBy       = [System.Collections.Generic.List[string]]::new()
+            ManagedBy       = & $newList
             ScopeKind             = ''
             AssignmentScope       = ''
             ManagementScopeName   = ''
             ManagementScopePrefix = ''
-            ScopeRecipients       = [System.Collections.Generic.List[string]]::new()
+            ScopeRecipients       = & $newList
             ScopeTagAttribute     = ''
             ScopeTagValue         = ''
             ScopeFilter           = ''
@@ -88,136 +118,108 @@ function ConvertFrom-RBAC4AppYaml {
             ResolvedDisplay    = ''
             AccessRight        = ''
             ScopeGroup         = ''
-            DerivedRoles       = [System.Collections.Generic.List[string]]::new()
-            SkippedPermissions = [System.Collections.Generic.List[string]]::new()
+            DerivedRoles       = & $newList
+            SkippedPermissions = & $newList
             ConfigPath         = ''
         }
         Runtime       = [pscustomobject]@{
             GeneratedAt         = ''
             OperatorUsername    = ''
             OperatorMachineName = ''
-            CollectedErrors  = [System.Collections.Generic.List[string]]::new()
-            CollectedWarnings = [System.Collections.Generic.List[string]]::new()
+            CollectedErrors  = & $newList
+            CollectedWarnings = & $newList
+        }
+    }
+    # Another schema version has another layout: return only the version, which every caller rejects
+    # with a clearer message than a parse error.
+    if ($Content -match '(?m)^SchemaVersion\s*:\s*["'']?([\w.-]+)' -and $Matches[1] -ne $script:RBAC4AppConfigSchemaVersion) {
+        $config.SchemaVersion = $Matches[1]
+        if ($Raw) { return $config }
+        return Complete-RBAC4AppConfig -Config $config
+    }
+
+    $sections = @('Application', 'Rbac', 'RbacScope', 'Metadata', 'ConversionResult', 'Runtime')
+    # Only present on the result when the file has them: an empty value is an explicit override.
+    $optionalKeys = @{ 'RbacScope.Members' = 'List'; 'RbacScope.BootstrapMember' = 'Scalar' }
+
+    $section = $null
+    $list = $null          # the list that "- item" lines belong to
+    $skipping = $false     # inside an unknown key or section
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $unknown = [System.Collections.Generic.List[string]]::new()
+    $lineNumber = 0
+
+    foreach ($line in ($Content.TrimStart([char]0xFEFF) -split '\r?\n')) {
+        $lineNumber++
+        if ($line -match '^\s*(#|$)' -or $line -match '^(---|\.\.\.)\s*$') { continue }
+
+        if ($line -match '^\s*-(?:\s+(.*))?$') {
+            $itemText = [string]$Matches[1]
+            if ($skipping) { continue }
+            if ($null -eq $list) { throw "Line ${lineNumber}: list item outside a list: '$($line.Trim())'." }
+            $item = Read-RBAC4AppYamlScalar $itemText $lineNumber
+            Assert-RBAC4AppYamlLineEnd $item.Rest $lineNumber
+            if ($item.Value) { $list.Add($item.Value) }
+            continue
+        }
+
+        if ($line -notmatch '^(\s*)([\w.-]+)\s*:(?:\s+(.*))?$') { throw "Line ${lineNumber}: expected 'Key: value' or '- item', found '$($line.Trim())'." }
+        $indented = $Matches[1].Length -gt 0
+        $key = $Matches[2]
+        $text = ([string]$Matches[3]).Trim()
+        $isEmpty = -not $text -or $text.StartsWith('#')
+
+        if (-not $indented) {
+            $section = $null
+            $list = $null
+            $skipping = $false
+            if ($key -in $sections) {
+                if (-not $isEmpty -and $text -notmatch '^\{\s*\}\s*(#.*)?$') { throw "Line ${lineNumber}: section '$key' cannot have a value on the same line." }
+                if (-not $seen.Add($key)) { throw "Line ${lineNumber}: section '$key' appears more than once." }
+                $section = $sections | Where-Object { $_ -eq $key }
+                continue
+            }
+            if ($key -ne 'SchemaVersion') {
+                $unknown.Add("line ${lineNumber}: '$key'")
+                $skipping = $true
+                continue
+            }
+        }
+        elseif ($skipping -and -not $section) { continue }
+        elseif (-not $section) { throw "Line ${lineNumber}: '$key' is indented but is not inside a section." }
+
+        $path = if ($section) { "$section.$key" } else { $key }
+        $list = $null
+        $target = if ($section) { $config.$section } else { $config }
+        $kind = if ($optionalKeys.ContainsKey($path)) { $optionalKeys[$path] }
+        elseif (-not $target.PSObject.Properties[$key]) { $null }
+        elseif ($target.$key -is [string]) { 'Scalar' }
+        else { 'List' }
+        $skipping = -not $kind
+        if ($skipping) {
+            $unknown.Add("line ${lineNumber}: '$path'")
+            continue
+        }
+        if (-not $seen.Add($path)) { throw "Line ${lineNumber}: '$path' appears more than once." }
+
+        if ($kind -eq 'List') {
+            if ($isEmpty) { $list = [System.Collections.Generic.List[string]]::new() }
+            elseif ($text.StartsWith('[')) { $list = Read-RBAC4AppYamlFlowList $text $lineNumber }
+            else { throw "Line ${lineNumber}: '$path' must be a list: use [a, b] or one '- item' line per value." }
+            $target | Add-Member -NotePropertyName $key -NotePropertyValue $list -Force
+            if (-not $isEmpty) { $list = $null }
+        }
+        else {
+            $scalar = Read-RBAC4AppYamlScalar $text $lineNumber
+            Assert-RBAC4AppYamlLineEnd $scalar.Rest $lineNumber
+            $target | Add-Member -NotePropertyName $key -NotePropertyValue $scalar.Value -Force
         }
     }
 
-    $section = $null
-    $listKey = $null
-
-    foreach ($line in ($Content -split '\r?\n')) {
-        if ($line -match '^\s*#' -or $line -match '^\s*$') { continue }
-
-        if ($line -match '^(Application|Rbac|RbacScope|Metadata|ConversionResult|Runtime)\s*:') {
-            $section = $Matches[1]
-            $listKey = $null
-            continue
-        }
-
-        if ($line -match '^\s+-\s+(.+)') {
-            $value = ConvertFrom-RBAC4AppYamlScalar $Matches[1]
-            if ($section -eq 'Rbac' -and $listKey -eq 'Roles') {
-                $config.Rbac.Roles.Add($value)
-            } elseif ($section -eq 'RbacScope' -and $listKey -eq 'Members') {
-                $config.RbacScope.Members.Add($value)
-            } elseif ($section -eq 'RbacScope' -and $listKey -eq 'ManagedBy') {
-                $config.RbacScope.ManagedBy.Add($value)
-            } elseif ($section -eq 'RbacScope' -and $listKey -eq 'ScopeRecipients') {
-                $config.RbacScope.ScopeRecipients.Add($value)
-            } elseif ($section -eq 'Runtime' -and $listKey -in @('CollectedErrors', 'CollectedWarnings')) {
-                $config.Runtime.$listKey.Add($value)
-            } elseif ($section -eq 'ConversionResult' -and $listKey -in @('DerivedRoles', 'SkippedPermissions')) {
-                $config.ConversionResult.$listKey.Add($value)
-            }
-            continue
-        }
-
-        if ($line -match '^\s*(\w+)\s*:\s*(.*)$') {
-            $key   = $Matches[1]
-            $rawValue = $Matches[2]
-            $value = ConvertFrom-RBAC4AppYamlScalar $rawValue
-
-            if ($null -eq $section) {
-                switch ($key) {
-                    'SchemaVersion' { $config.SchemaVersion = $value }
-                }
-            }
-            elseif ($section -eq 'Application') {
-                $listKey = $null
-                switch ($key) {
-                    'AppId'       { $config.Application.AppId       = $value }
-                    'SpObjectId'  { $config.Application.SpObjectId  = $value }
-                    'DisplayName' { $config.Application.DisplayName = $value }
-                    'TenantId'    { $config.Application.TenantId    = $value }
-                }
-            }
-            elseif ($section -eq 'Rbac') {
-                switch ($key) {
-                    'Roles'           { $listKey = 'Roles' }
-                    'ChangeReference' { $config.Rbac.ChangeReference = $value; $listKey = $null }
-                }
-            }
-            elseif ($section -eq 'RbacScope') {
-                switch ($key) {
-                    'Members' {
-                        $config.RbacScope | Add-Member -NotePropertyName Members -NotePropertyValue ([System.Collections.Generic.List[string]]::new()) -Force
-                        if ($rawValue.Trim() -eq '[]') {
-                            $listKey = $null
-                        } else {
-                            $listKey = 'Members'
-                        }
-                    }
-                    'ManagedBy'       { $listKey = 'ManagedBy' }
-                    'AccessGroupType' { $config.RbacScope.AccessGroupType = $value; $listKey = $null }
-                    'GroupPrefix'     { $config.RbacScope.GroupPrefix     = $value; $listKey = $null }
-                    'AccessGroupName' { $config.RbacScope.AccessGroupName = $value; $listKey = $null }
-                    'BootstrapMember' { $config.RbacScope | Add-Member -NotePropertyName BootstrapMember -NotePropertyValue $value -Force; $listKey = $null }
-                    'ScopeRecipients'       { $listKey = 'ScopeRecipients' }
-                    'ScopeKind'             { if ($value) { $config.RbacScope.ScopeKind = $value }; $listKey = $null }
-                    'AssignmentScope'       { $config.RbacScope.AssignmentScope       = $value; $listKey = $null }
-                    'ManagementScopeName'   { $config.RbacScope.ManagementScopeName   = $value; $listKey = $null }
-                    'ManagementScopePrefix' { $config.RbacScope.ManagementScopePrefix = $value; $listKey = $null }
-                    'ScopeTagAttribute'     { $config.RbacScope.ScopeTagAttribute     = $value; $listKey = $null }
-                    'ScopeTagValue'         { $config.RbacScope.ScopeTagValue         = $value; $listKey = $null }
-                    'ScopeFilter'           { $config.RbacScope.ScopeFilter           = $value; $listKey = $null }
-                    'SeparateScopePerRole'  { $config.RbacScope.SeparateScopePerRole  = $value; $listKey = $null }
-                }
-            }
-            elseif ($section -eq 'Metadata') {
-                $listKey = $null
-                switch ($key) {
-                    'ChangeReference'             { $config.Metadata.ChangeReference             = $value }
-                    'OwnerUsername'               { $config.Metadata.OwnerUsername               = $value }
-                    'OwnerDisplayName'            { $config.Metadata.OwnerDisplayName            = $value }
-                    'TechnicalContactUsername'    { $config.Metadata.TechnicalContactUsername    = $value }
-                    'TechnicalContactDisplayName' { $config.Metadata.TechnicalContactDisplayName = $value }
-                    'PCode'                       { $config.Metadata.PCode                       = $value }
-                    'CmdbId'                      { $config.Metadata.CmdbId                      = $value }
-                    'Description'                 { $config.Metadata.Description                 = $value }
-                    'NetworkAccessIP4Range'       { $config.Metadata.NetworkAccessIP4Range       = $value }
-                    'NetworkAccessIP6Range'       { $config.Metadata.NetworkAccessIP6Range       = $value }
-                    # Before the IPv4/IPv6 split: an IPv4-only field, kept unless IP4Range is also set.
-                    'NetworkAccessLocation'       { $config.Metadata.NetworkAccessLocation       = $value }
-                }
-            }
-            elseif ($section -eq 'ConversionResult') {
-                switch ($key) {
-                    'AppId'           { $config.ConversionResult.AppId           = $value }
-                    'ResolvedDisplay' { $config.ConversionResult.ResolvedDisplay = $value }
-                    'AccessRight'     { $config.ConversionResult.AccessRight     = $value }
-                    'ScopeGroup'      { $config.ConversionResult.ScopeGroup      = $value }
-                    'ConfigPath'      { $config.ConversionResult.ConfigPath      = $value }
-                }
-                $listKey = if ($key -in @('DerivedRoles', 'SkippedPermissions') -and $rawValue.Trim() -ne '[]') { $key } else { $null }
-            }
-            elseif ($section -eq 'Runtime') {
-                switch ($key) {
-                    'GeneratedAt'         { $config.Runtime.GeneratedAt         = $value }
-                    'OperatorUsername'    { $config.Runtime.OperatorUsername    = $value }
-                    'OperatorMachineName' { $config.Runtime.OperatorMachineName = $value }
-                }
-                $listKey = if ($key -in @('CollectedErrors', 'CollectedWarnings') -and $rawValue.Trim() -ne '[]') { $key } else { $null }
-            }
-        }
+    if ($unknown.Count -gt 0) {
+        $message = "Unknown key(s) - check the spelling: $($unknown -join '; ')."
+        if (-not $Raw) { throw $message }
+        Write-Warning -Message $message
     }
 
     if ($Raw) { return $config }

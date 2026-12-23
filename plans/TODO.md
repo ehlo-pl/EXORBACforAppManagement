@@ -72,10 +72,10 @@
 
 Full report: [COMPLETENESS_AND_FAILSAFE_REVIEW.md](./COMPLETENESS_AND_FAILSAFE_REVIEW.md)
 
-- [ ] [High] Fix silent failure and leftover debug code in `Register-EXOServicePrincipal.ps1`: remove `-ErrorAction 0` and debug `Write-Warning`; wrap `New-ServicePrincipal` in `try/catch` with `-ErrorAction Stop`.
-- [ ] [High] Guard `Get-MgContext` in `New-RegisteredApp.ps1` `begin` block with `try/catch` to prevent terminating runtime errors when Graph is disconnected under `StrictMode`.
-- [ ] [Medium] Validate `RecipientTypeDetails` for `MailEnabledSecurityGroup` in `New-RBAC4AppScopeGroup.ps1` so non-security groups/mailboxes are rejected.
-- [ ] [Medium] Align default prefix in `New-RBAC4AppDistributionGroup.ps1` from `'UDLRAo1'` to `'UDLRAo1P'`, matching `RBAC4AppDefaults.ps1`, `New-RBAC4AppEntry.ps1`, and `New-RBAC4AppConfig.ps1`.
-- [ ] [Medium] Add `-ResultSize Unlimited` to Exchange Online queries in `Resolve-RBAC4AppServicePrincipal.ps1` (`Get-ServicePrincipal`), `Remove-RBAC4AppEntry.ps1` (`Get-ManagementRoleAssignment`), and `Get-RBAC4AppEntry.ps1` to prevent silent 1000-item query truncation.
-- [ ] [Low] Add guard in `Format-RBAC4AppSafeName` to handle pure non-ASCII display names that collapse to an empty string.
+- [x] [High] Fix silent failure and leftover debug code in `Register-EXOServicePrincipal.ps1`: remove `-ErrorAction 0` and debug `Write-Warning`; wrap `New-ServicePrincipal` in `try/catch` with `-ErrorAction Stop`.
+- [x] [High] Guard `Get-MgContext` in `New-RegisteredApp.ps1` `begin` block with `try/catch` to prevent terminating runtime errors when Graph is disconnected under `StrictMode`.
+- [x] [Medium] Validate `RecipientTypeDetails` for `MailEnabledSecurityGroup` in `New-RBAC4AppScopeGroup.ps1` so non-security groups/mailboxes are rejected.
+- [x] [Medium] Align default prefix in `New-RBAC4AppDistributionGroup.ps1` from `'UDLRAo1'` to `'UDLRAo1P'`, matching `RBAC4AppDefaults.ps1`, `New-RBAC4AppEntry.ps1`, and `New-RBAC4AppConfig.ps1`.
+- [x] [Medium] Add `-ResultSize Unlimited` to Exchange Online queries in `Resolve-RBAC4AppServicePrincipal.ps1` (`Get-ServicePrincipal`), `Remove-RBAC4AppEntry.ps1` (`Get-ManagementRoleAssignment`), and `Get-RBAC4AppEntry.ps1` to prevent silent 1000-item query truncation. (Not applicable: neither cmdlet has a `-ResultSize` parameter.)
+- [x] [Low] Add guard in `Format-RBAC4AppSafeName` to handle pure non-ASCII display names that collapse to an empty string.
 

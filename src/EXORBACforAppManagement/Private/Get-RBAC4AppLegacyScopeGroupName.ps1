@@ -5,7 +5,7 @@ function Get-RBAC4AppLegacyScopeGroupName {
     # (no -AccessGroupType, -AccessGroupName, or -GroupPrefix), the list exists, and the cloud group
     # (CurrentGroupName) does not - i.e. an application provisioned before 0.9.0 that the defaults
     # would now point at the wrong group. Returns $null otherwise, including once the cloud group
-    # exists (the application was moved deliberately).
+    # exists (the application was moved deliberately). Throws when a group cannot be read.
     [OutputType([string])]
     param(
         [Parameter(Mandatory)]
@@ -32,7 +32,7 @@ function Get-RBAC4AppLegacyScopeGroupName {
 
     $legacyGroupName = Get-RBAC4AppScopeGroupName -Prefix (Get-RBAC4AppDefaultGroupPrefix -AccessGroupType 'DistributionList') -DisplayName $DisplayName -AppId $AppId
     if ($legacyGroupName -eq $CurrentGroupName) { return $null }
-    if (-not (Get-DistributionGroup -Identity $legacyGroupName -ErrorAction SilentlyContinue)) { return $null }
-    if (Get-DistributionGroup -Identity $CurrentGroupName -ErrorAction SilentlyContinue) { return $null }
+    if (-not (Get-RBAC4AppScopeGroup -AccessGroupType 'DistributionList' -Name $legacyGroupName)) { return $null }
+    if (Get-RBAC4AppScopeGroup -AccessGroupType $AccessGroupType -Name $CurrentGroupName) { return $null }
     $legacyGroupName
 }
